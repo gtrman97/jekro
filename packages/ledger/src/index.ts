@@ -3,6 +3,7 @@ export type {
   ActionStatus,
   ApprovalAuthorizer,
   ApprovalContext,
+  AuthorizeExecutionScope,
   JsonValue,
   LedgerAction,
   LedgerProposal,
@@ -10,6 +11,7 @@ export type {
   LockApprovalTargetVersion,
   ProposalInput,
   ProposedChange,
+  StalenessRule,
 } from "./types.js";
 
 export { sweepExpiredProposals } from "./expire-proposals.js";

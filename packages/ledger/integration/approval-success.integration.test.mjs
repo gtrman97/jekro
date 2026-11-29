@@ -40,7 +40,7 @@ test("approval records an event and creates a job", async () => {
     actionType: "test_action", targetId: ticketId, payload: {}, preview: {},
   });
   const ledger = new DefaultLedgerService(pool, authorizer, lockTicketVersionForApproval,
-    new Map([["test_action", { staleness: "strict", effectClass: "reversible" }]]));
+    new Map([["test_action", { staleness: "strict", effectClass: "reversible" }]]), async () => false);
 
   try {
     await pool.query(
@@ -66,12 +66,12 @@ test("approval records an event and creates a job", async () => {
         proposed_by_agent_id, idempotency_key,
         action_type, payload, preview,
         execution_class, effect_class,
-        payload_hash, base_version, expires_at
+        payload_hash, base_version, staleness_rule, expires_at
       ) VALUES (
         $1, $2, $3, $4, $5,
         'test_action', '{}'::jsonb, '{}'::jsonb,
         'internal', 'reversible',
-        $6, 1,
+        $6, 1, 'strict',
         NOW() + INTERVAL '1 hour'
       )`,
       [
@@ -133,14 +133,14 @@ test("approval records an event and creates a job", async () => {
         proposed_by_agent_id, idempotency_key,
         action_type, payload, preview,
         execution_class, effect_class,
-        payload_hash, base_version, expires_at
+        payload_hash, base_version, staleness_rule, expires_at
       )
       SELECT
         $2, project_id, ticket_id,
         proposed_by_agent_id, $3,
         action_type, payload, preview,
         execution_class, effect_class,
-        payload_hash, base_version, expires_at
+        payload_hash, base_version, staleness_rule, expires_at
       FROM actions
       WHERE id = $1`,
       [actionId, failingActionId, randomUUID()]

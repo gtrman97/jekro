@@ -52,10 +52,14 @@ tracker-specific lookup and locks the ticket by project and ticket ID.
 
 The ledger takes the target version used to build the payload and preview.
 It verifies that version under the target lock before recording a new proposal.
-The action handler registers either `strict` or `none` for staleness.
-Strict actions require the same locked target version at approval and execution.
+The ledger records the registered `strict` or `none` rule on each proposal.
+Approval and execution require the registered rule to match that original rule.
+An unknown or changed rule requires a new proposal. Strict actions require the
+same locked target version at approval and execution.
 A stale approval returns a conflict and leaves the proposal pending.
 A stale execution records a terminal failure with cause `stale_proposal`.
+An exact idempotency retry returns the original proposal. Changing the
+canonical proposal or its base version under the same key returns a conflict.
 
 Pass a positive proposal lifetime in seconds to `DefaultLedgerService` to
 override the seven-day default. PostgreSQL sets and checks the deadline.
@@ -64,9 +68,20 @@ Expiry applies to pending proposals. To run the expiry sweep, build
 The worker sweeps one batch of up to 100 proposals each minute. The approval
 transaction also expires and audits overdue proposals it encounters.
 
-The application supplies the approval authorizer and action handlers. Human
+The application supplies the approval authorizer, execution scope authorizer,
+and action handlers. The execution scope authorizer checks the current project,
+agent and action type on the ledger transaction client. Its authorization data
+must stay locked against concurrent permission changes through commit. A
+denial records `scope_changed`. An unavailable check aborts the transaction
+before the handler runs. Human
 and policy callers use `approveAction` with the hash they reviewed. The audit
 event records the person ID or the policy rule ID and version. Action
 handlers execute PostgreSQL effects on the transaction client supplied by
 the ledger. The Express action routes and production handler registration
 are pending in the tracker application.
+
+Migration 0005 leaves the staleness rule unknown for historical rows. Their
+history is preserved, and outstanding work with an unknown rule requires a
+fresh proposal with a new key. Deploy the migration before starting updated
+callers, with older approval and execution processes stopped so they cannot
+bypass the new checks.

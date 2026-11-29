@@ -2,7 +2,7 @@ import { Kysely, PostgresDialect } from "kysely";
 import type { Generated } from "kysely";
 import type { Pool } from "pg";
 
-import type { ActionDefinition, ActionStatus, JsonValue } from "./types.js";
+import type { ActionDefinition, ActionStatus, JsonValue, StalenessRule } from "./types.js";
 
 interface Actions {
   id: Generated<string>;
@@ -18,6 +18,7 @@ interface Actions {
   state: Generated<ActionStatus>;
   payload_hash: string;
   base_version: number;
+  staleness_rule: StalenessRule | null;
   expires_at: Date;
   approved_at: Date | null;
   created_at: Generated<Date>;

@@ -53,7 +53,7 @@ test("upgrades an earlier SQL schema, preserves rows, and skips applied migratio
       RETURNING id, status, version
     `);
 
-    for (const file of files.slice(2)) {
+    for (const file of files.slice(2, 4)) {
       await copyFile(new URL(file, sourceMigrations), join(migrations, file));
     }
     const statusMigration = files[2];
@@ -79,6 +79,31 @@ test("upgrades an earlier SQL schema, preserves rows, and skips applied migratio
       pool.query("UPDATE tickets SET status = 'closed' WHERE id = $1", [ticket.id]),
       { code: "23514" },
     );
+    const { rows: [oldAction] } = await pool.query(`
+      WITH target AS (SELECT id, project_id, version FROM tickets WHERE id = $1),
+      agent AS (
+        INSERT INTO agents (project_id, name)
+        SELECT project_id, 'Historical agent' FROM target RETURNING id
+      )
+      INSERT INTO actions (project_id, ticket_id, proposed_by_agent_id, idempotency_key,
+        action_type, payload, preview, execution_class, effect_class, payload_hash, base_version, expires_at)
+      SELECT target.project_id, target.id, agent.id, 'prior-key', 'set_status', '{}', '{}',
+        'internal', 'reversible', 'prior-hash', target.version, now() + interval '1 day'
+      FROM target, agent RETURNING id, state, base_version, payload_hash`, [ticket.id]);
+
+    for (const file of files.slice(4)) {
+      await copyFile(new URL(file, sourceMigrations), join(migrations, file));
+    }
+    migrate();
+    const { rows: [upgradedAction] } = await pool.query(
+      "SELECT id, state, base_version, payload_hash, staleness_rule FROM actions WHERE id = $1", [oldAction.id],
+    );
+    assert.deepEqual(upgradedAction, { ...oldAction, staleness_rule: null });
+    await assert.rejects(
+      pool.query("UPDATE actions SET staleness_rule = 'invalid' WHERE id = $1", [oldAction.id]),
+      { code: "23514" },
+    );
+
     const history = await pool.query("SELECT version, checksum FROM schema_migrations ORDER BY version");
     assert.deepEqual(history.rows.map(({ version }) => version), files.map((file) => file.slice(0, -4)));
     assert.ok(history.rows.every(({ checksum }) => /^[a-f0-9]{64}$/.test(checksum)));

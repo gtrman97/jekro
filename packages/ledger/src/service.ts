@@ -12,6 +12,7 @@ import type {
   ActionDefinition,
   ApprovalAuthorizer,
   ApprovalContext,
+  AuthorizeExecutionScope,
   LedgerAction,
   LedgerProposal,
   LedgerService,
@@ -38,6 +39,7 @@ export class DefaultLedgerService implements LedgerService {
     private readonly authorizer: ApprovalAuthorizer,
     private readonly lockTargetVersion: LockApprovalTargetVersion,
     private readonly actions: ReadonlyMap<string, ActionDefinition>,
+    private readonly authorizeExecutionScope: AuthorizeExecutionScope,
     private readonly proposalTtlSeconds = DEFAULT_PROPOSAL_TTL_SECONDS,
   ) {
     if (!Number.isSafeInteger(proposalTtlSeconds) || proposalTtlSeconds <= 0) {
@@ -63,7 +65,6 @@ export class DefaultLedgerService implements LedgerService {
   }
 
   async proposeAction(input: ProposalInput): Promise<LedgerProposal> {
-    const definition = this.definition(input.actionType);
     const payloadHash = hashProposal(input);
     const payload = JSON.stringify(input.payload);
     const preview = JSON.stringify(input.preview);
@@ -79,7 +80,7 @@ export class DefaultLedgerService implements LedgerService {
           .where("proposed_by_agent_id", "=", input.agentId)
           .where("idempotency_key", "=", input.idempotencyKey)
           .compile());
-        if (existing && existing.payloadHash !== payloadHash) {
+        if (existing && (existing.payloadHash !== payloadHash || existing.baseVersion !== input.baseVersion)) {
           throw new LedgerConflict("idempotency_conflict", "Idempotency key belongs to a different proposal");
         }
         return existing;
@@ -87,6 +88,7 @@ export class DefaultLedgerService implements LedgerService {
       const existing = await findExisting();
       if (existing) return existing;
 
+      const definition = this.definition(input.actionType);
       const baseVersion = await this.lockTargetVersion(client, input.projectId, input.targetId);
       if (baseVersion === undefined) throw new Error("Proposal target not found");
       if (baseVersion !== input.baseVersion) {
@@ -109,6 +111,7 @@ export class DefaultLedgerService implements LedgerService {
           effect_class: definition.effectClass,
           payload_hash: payloadHash,
           base_version: baseVersion,
+          staleness_rule: definition.staleness,
           expires_at: sql`statement_timestamp() + ${this.proposalTtlSeconds}::double precision * interval '1 second'`,
           created_at: sql`statement_timestamp()`,
         })
@@ -130,7 +133,7 @@ export class DefaultLedgerService implements LedgerService {
         to_state: "proposed",
         actor_type: "agent",
         actor_id: input.agentId,
-        details: { payload_hash: payloadHash, base_version: baseVersion },
+        details: { payload_hash: payloadHash, base_version: baseVersion, staleness_rule: definition.staleness },
       }).compile());
       return proposal;
     });
@@ -139,7 +142,7 @@ export class DefaultLedgerService implements LedgerService {
   private async lockAction(client: PoolClient, projectId: string, actionId: string) {
     const { rows: [action] } = await query(client, this.db.selectFrom("actions")
       .select([
-        "id", "state", "payload_hash", "base_version", "ticket_id as targetId",
+        "id", "state", "payload_hash", "base_version", "staleness_rule", "ticket_id as targetId",
         "action_type as actionType", "payload", "preview", "execution_class",
         "project_id as projectId", "proposed_by_agent_id", "created_at",
       ])
@@ -187,8 +190,10 @@ export class DefaultLedgerService implements LedgerService {
         throw new Error("Proposing agent is inactive");
       }
 
-      const definition = this.definition(action.actionType);
-      if (definition.staleness === "strict") {
+      if (action.staleness_rule === null || this.actions.get(action.actionType)?.staleness !== action.staleness_rule) {
+        throw new LedgerConflict("staleness_rule_changed", "Action staleness rule is unknown or has changed; propose again");
+      }
+      if (action.staleness_rule === "strict") {
         const version = await this.lockTargetVersion(client, action.projectId, action.targetId);
         // The ticket lock may have taken long enough for the proposal to expire.
         if (await expireProposal(client, action.projectId, action.id)) return null;
@@ -220,6 +225,8 @@ export class DefaultLedgerService implements LedgerService {
           actor_id: context.actorId,
           details: {
             approved_payload_hash: context.approvedPayloadHash,
+            base_version: action.base_version,
+            staleness_rule: action.staleness_rule,
             ...(context.actorType === "policy" ? { policy_rule_version: context.policyVersion } : {}),
           },
         })
@@ -246,8 +253,9 @@ export class DefaultLedgerService implements LedgerService {
       if (action.state !== "approved" || action.execution_class !== "internal") {
         throw new Error("Action is not an approved internal action");
       }
-      const { rows: [approval] } = await client.query<{ hash: string }>(
-        `SELECT details->>'approved_payload_hash' AS hash FROM action_events
+      const { rows: [approval] } = await client.query<{ hash: string; rule: string; base_version: string }>(
+        `SELECT details->>'approved_payload_hash' AS hash, details->>'staleness_rule' AS rule,
+                details->>'base_version' AS base_version FROM action_events
          WHERE action_id = $1 AND event_type = 'action_approved' ORDER BY id DESC LIMIT 1`,
         [action.id],
       );
@@ -273,12 +281,28 @@ export class DefaultLedgerService implements LedgerService {
       } else if (!await this.agentIsActive(client, action.projectId, action.proposed_by_agent_id)) {
         cause = "agent_revoked";
       } else {
-        const definition = this.definition(action.actionType);
-        if (definition.staleness === "strict") {
-          const version = await this.lockTargetVersion(client, action.projectId, action.targetId);
-          if (version !== action.base_version) cause = "stale_proposal";
+        const definition = this.actions.get(action.actionType);
+        if (action.staleness_rule === null || definition?.staleness !== action.staleness_rule ||
+            approval?.rule !== action.staleness_rule) {
+          cause = "staleness_rule_changed";
+        } else if (approval.base_version !== String(action.base_version)) {
+          cause = "proposal_changed";
+        } else {
+          if (action.staleness_rule === "strict") {
+            const version = await this.lockTargetVersion(client, action.projectId, action.targetId);
+            if (version !== action.base_version) cause = "stale_proposal";
+          }
+          if (!cause) {
+            const permitted = await this.authorizeExecutionScope(client, {
+              projectId: action.projectId,
+              agentId: action.proposed_by_agent_id,
+              actionType: action.actionType,
+            });
+            if (permitted === false) cause = "scope_changed";
+            else if (permitted === true) await definition.execute(client, action);
+            else throw new Error("Execution scope could not be established");
+          }
         }
-        if (!cause) await definition.execute(client, action);
       }
 
       const status = cause ? "failed" : "succeeded";
@@ -306,7 +330,7 @@ export class LedgerConflict extends Error {
   readonly status = 409;
 
   constructor(
-    readonly code: "idempotency_conflict" | "proposal_changed" | "proposal_expired" | "stale_proposal",
+    readonly code: "idempotency_conflict" | "proposal_changed" | "proposal_expired" | "stale_proposal" | "staleness_rule_changed",
     message: string,
   ) {
     super(message);

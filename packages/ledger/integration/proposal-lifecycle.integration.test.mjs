@@ -14,6 +14,7 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
   const pool = new Pool({ connectionString: url.href });
   t.after(async () => {
     try {
+      await pool.query("DROP TABLE IF EXISTS test_execution_scopes");
       await pool.query("TRUNCATE action_events, jobs, actions, agents, tickets, projects CASCADE");
     } finally {
       await pool.end();
@@ -63,7 +64,24 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
       },
     }],
   ]);
-  const ledger = new DefaultLedgerService(pool, authorizer, lockTicketVersionForApproval, definitions);
+  // Test-only capability storage. Production supplies its own authorization data.
+  await pool.query(`CREATE TABLE test_execution_scopes (
+    project_id uuid, agent_id uuid, action_type text, permitted boolean NOT NULL,
+    PRIMARY KEY (project_id, agent_id, action_type)
+  )`);
+  for (const actionType of definitions.keys()) {
+    await pool.query("INSERT INTO test_execution_scopes VALUES ($1, $2, $3, true)",
+      [scope.projectId, scope.agentId, actionType]);
+  }
+  const authorizeScope = async (client, { projectId, agentId, actionType }) => {
+    const { rows: [permission] } = await client.query(
+      `SELECT permitted FROM test_execution_scopes
+       WHERE project_id = $1 AND agent_id = $2 AND action_type = $3 FOR SHARE`,
+      [projectId, agentId, actionType],
+    );
+    return permission?.permitted === true;
+  };
+  const ledger = new DefaultLedgerService(pool, authorizer, lockTicketVersionForApproval, definitions, authorizeScope);
   const input = (overrides = {}) => ({
     ...scope, actionType: "set_title", idempotencyKey: randomUUID(),
     payload: { title: "Proposed" }, preview: ["Original", "Proposed"], ...overrides,
@@ -95,7 +113,13 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
     assert.equal(proposal.payloadHash, hashProposal(request));
     assert.equal(proposal.baseVersion, 3);
     assert.equal(proposal.expiresAt - proposal.createdAt, 7 * 86_400_000);
-    assert.equal((await events(proposal)).length, 1);
+    assert.deepEqual((await events(proposal)).map(({ details }) => details), [
+      { payload_hash: proposal.payloadHash, base_version: 3, staleness_rule: "strict" },
+    ]);
+    await editTicket();
+    assert.deepEqual(await ledger.proposeAction(request), proposal);
+    await assert.rejects(ledger.proposeAction({ ...request, baseVersion: 4 }),
+      { code: "idempotency_conflict", status: 409 });
     await assert.rejects(ledger.proposeAction({ ...request, preview: { edited: true } }),
       { code: "idempotency_conflict" });
   });
@@ -126,7 +150,7 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
       const concurrentLedger = new DefaultLedgerService(pool, authorizer, (...args) => {
         signalLock();
         return lockTicketVersionForApproval(...args);
-      }, definitions);
+      }, definitions, authorizeScope);
       const human = assert.rejects(approve(proposal, {}, concurrentLedger), { code: "stale_proposal" });
       await atLock;
       await editor.query("COMMIT");
@@ -154,7 +178,10 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
     assert.equal(attempts.filter(({ status }) => status === "fulfilled").length, 1);
     assert.deepEqual((await events(proposal))[1], {
       event_type: "action_approved", actor_type: "policy", actor_id: "rule",
-      details: { approved_payload_hash: proposal.payloadHash, policy_rule_version: "2" },
+      details: {
+        approved_payload_hash: proposal.payloadHash, policy_rule_version: "2",
+        base_version: proposal.baseVersion, staleness_rule: "none",
+      },
     });
     await editTicket();
     const job = await claimNextJob(pool);
@@ -169,7 +196,7 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
   });
 
   await t.test("uses database time for expiration and transitions overdue proposals once", async () => {
-    const shortLived = new DefaultLedgerService(pool, authorizer, lockTicketVersionForApproval, definitions, 120);
+    const shortLived = new DefaultLedgerService(pool, authorizer, lockTicketVersionForApproval, definitions, authorizeScope, 120);
     const onDemand = await propose(input(), shortLived);
     const swept = await propose(input(), shortLived);
     const approved = await propose(input(), shortLived);
@@ -201,7 +228,12 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
     const modified = { ...input(), payload: { title: "Unapproved" } };
     await pool.query("UPDATE actions SET payload = $1, payload_hash = $2 WHERE id = $3",
       [modified.payload, hashProposal(modified), changed.id]);
-    for (const [proposal, cause] of [[stale, "stale_proposal"], [changed, "proposal_changed"]]) {
+    const rebased = await propose();
+    await approve(rebased);
+    await pool.query("UPDATE actions SET base_version = base_version + 1 WHERE id = $1", [rebased.id]);
+    for (const [proposal, cause] of [
+      [stale, "stale_proposal"], [changed, "proposal_changed"], [rebased, "proposal_changed"],
+    ]) {
       const job = await claimNextJob(pool);
       assert.equal(job.action_id, proposal.id);
       const result = await ledger.executeAction(scope.projectId, job.id, job.lease_token);
@@ -211,6 +243,73 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
     }
     const ticket = await pool.query("SELECT title FROM tickets WHERE id = $1", [scope.targetId]);
     assert.equal(ticket.rows[0].title, "Edited");
+  });
+
+  await t.test("requires reproposal when the registered rule or the original rule is unavailable", async () => {
+    for (const [actionType, changedRule] of [["set_title", "none"], ["append_note", "strict"]]) {
+      const awaitingApproval = await propose(input({ actionType }));
+      const awaitingExecution = await propose(input({ actionType }));
+      await approve(awaitingExecution);
+      const changedDefinitions = new Map(definitions);
+      changedDefinitions.set(actionType, { ...definitions.get(actionType), staleness: changedRule });
+      const changedLedger = new DefaultLedgerService(
+        pool, authorizer, lockTicketVersionForApproval, changedDefinitions, authorizeScope,
+      );
+
+      await assert.rejects(approve(awaitingApproval, {}, changedLedger),
+        { code: "staleness_rule_changed", status: 409 });
+      assert.deepEqual(await snapshot(awaitingApproval), { state: "proposed", job_status: null });
+      const job = await claimNextJob(pool);
+      assert.equal(job.action_id, awaitingExecution.id);
+      const result = await changedLedger.executeAction(scope.projectId, job.id, job.lease_token);
+      assert.equal(result.status, "failed");
+      assert.deepEqual((await events(awaitingExecution)).at(-1).details, { cause: "staleness_rule_changed" });
+      assert.deepEqual(await snapshot(awaitingExecution), { state: "failed", job_status: "completed" });
+
+      // Migration 0005 preserves NULL for rows whose original rule is unknown.
+      await pool.query("UPDATE actions SET staleness_rule = NULL WHERE id = $1", [awaitingApproval.id]);
+      await assert.rejects(approve(awaitingApproval), { code: "staleness_rule_changed" });
+    }
+    const ticket = await pool.query("SELECT title FROM tickets WHERE id = $1", [scope.targetId]);
+    assert.equal(ticket.rows[0].title, "Edited");
+  });
+
+  await t.test("rechecks scoped authorization inside the execution transaction", async () => {
+    const proposal = await propose();
+    await approve(proposal);
+    const job = await claimNextJob(pool);
+    const unavailable = new DefaultLedgerService(
+      pool, authorizer, lockTicketVersionForApproval, definitions,
+      async (client, request) => {
+        assert.deepEqual(request, {
+          projectId: scope.projectId, agentId: scope.agentId, actionType: "set_title",
+        });
+        assert.equal(await authorizeScope(client, request), true);
+        // A separate transaction cannot acquire an update lock on the permission
+        // while execution holds it.
+        await assert.rejects(pool.query(
+          `SELECT permitted FROM test_execution_scopes
+           WHERE project_id = $1 AND agent_id = $2 AND action_type = $3 FOR UPDATE NOWAIT`,
+          [request.projectId, request.agentId, request.actionType],
+        ), { code: "55P03" });
+        throw new Error("Scope data unavailable");
+      },
+    );
+    await assert.rejects(unavailable.executeAction(scope.projectId, job.id, job.lease_token),
+      /Scope data unavailable/);
+    assert.deepEqual(await snapshot(proposal), { state: "approved", job_status: "running" });
+    assert.equal((await events(proposal)).length, 2);
+
+    await pool.query(
+      "UPDATE test_execution_scopes SET permitted = false WHERE project_id = $1 AND agent_id = $2 AND action_type = 'set_title'",
+      [scope.projectId, scope.agentId],
+    );
+    const result = await ledger.executeAction(scope.projectId, job.id, job.lease_token);
+    assert.equal(result.status, "failed");
+    assert.deepEqual((await events(proposal)).at(-1).details, { cause: "scope_changed" });
+    assert.deepEqual(await snapshot(proposal), { state: "failed", job_status: "completed" });
+    const ticket = await pool.query("SELECT title, version FROM tickets WHERE id = $1", [scope.targetId]);
+    assert.deepEqual(ticket.rows[0], { title: "Edited", version: proposal.baseVersion });
   });
 
   await t.test("rolls back effect, execution events, and state on failure or lost lease", async () => {

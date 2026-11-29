@@ -59,8 +59,20 @@ export interface ApprovalAuthorizer {
   ): Promise<void>;
 }
 
+export type StalenessRule = "strict" | "none";
+
+/**
+ * Check the agent's current permission for an action using this transaction.
+ * Lock the authorization data against concurrent scope changes until commit.
+ * Return false for a denial. Throw if the check cannot be completed.
+ */
+export type AuthorizeExecutionScope = (
+  client: PoolClient,
+  scope: { projectId: string; agentId: string; actionType: string },
+) => Promise<boolean>;
+
 export interface ActionDefinition {
-  staleness: "strict" | "none";
+  staleness: StalenessRule;
   effectClass: "reversible" | "compensatable" | "irreversible";
   execute(client: PoolClient, action: ProposedChange & { projectId: string }): Promise<void>;
 }

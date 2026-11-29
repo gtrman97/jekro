@@ -41,7 +41,7 @@ test("rejects invalid approvals without changing state, events, or jobs", async 
     actionType: "test_action", targetId: ticketId, payload: {}, preview: {},
   });
   const ledger = new DefaultLedgerService(pool, authorizer, lockTicketVersionForApproval,
-    new Map([["test_action", { staleness: "strict", effectClass: "reversible" }]]));
+    new Map([["test_action", { staleness: "strict", effectClass: "reversible" }]]), async () => false);
 
   try {
     await pool.query(
@@ -67,13 +67,13 @@ test("rejects invalid approvals without changing state, events, or jobs", async 
         proposed_by_agent_id, idempotency_key,
         action_type, payload, preview,
         execution_class, effect_class,
-        payload_hash, base_version,
+        payload_hash, base_version, staleness_rule,
         expires_at
       ) VALUES (
         $1, $2, $3, $4, $5,
         'test_action', '{}'::jsonb, '{}'::jsonb,
         'internal', 'reversible',
-        $6, 1,
+        $6, 1, 'strict',
         NOW() + INTERVAL '1 hour'
       )`,
       [
