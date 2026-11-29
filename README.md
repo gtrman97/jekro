@@ -19,8 +19,11 @@ pending. API errors use the JSON `{ "error": "…" }` envelope.
 
 ## Database verification
 
-Use Node 24 and `npm ci`. Run `node apps/api/scripts/migrate.mjs` with
-`DATABASE_URL` pointing at the database to migrate. The runner applies
+Use Node 24 and `npm ci`. The root `npm run typecheck` builds the shared and
+ledger packages before checking the apps that import them.
+
+Run `node apps/api/scripts/migrate.mjs` with `DATABASE_URL` pointing at the
+database to migrate. The runner applies
 `db/migrations` in filename order under a PostgreSQL advisory transaction
 lock. It records applied versions and checksums. A failed batch rolls back
 pending changes. Investigate failures against a backup or disposable copy
