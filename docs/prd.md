@@ -28,8 +28,6 @@ An AI-native issue tracker where humans and AI agents collaborate on software ti
 
 The agent's "brain" is deliberately pluggable (scripted, LLM-driven, or an external coding agent). What this project builds is the tracker, the permission model, the runner and sandbox boundary, and the ledger that makes agent work trustworthy.
 
-This is a portfolio project. It is a reference implementation, not a Jira replacement and not a startup.
-
 ## 2. Problem and context
 
 - AI agents are starting to take real actions in work systems: changing statuses, editing records, opening pull requests. When one is wrong, a team needs to know what happened, who allowed it, and how to recover.
