@@ -79,6 +79,8 @@ export interface InternalActionResult {
 export interface ActionDefinition {
   staleness: StalenessRule;
   effectClass: "reversible" | "compensatable" | "irreversible";
+  /** Check payload shape and values without side effects or database access. */
+  validatePayload(payload: JsonValue): boolean;
   /** Apply the PostgreSQL effect and return its result using only the supplied transaction. */
   execute(client: PoolClient, action: ProposedChange & { projectId: string }): Promise<InternalActionResult>;
 }

@@ -29,14 +29,15 @@ test("Class A worker on PostgreSQL", async (t) => {
   const ledger = createWorkerLedger(pool);
   // Approval routes are still pending. Drive the actual ledger approval
   // transaction through a test authorizer, with the production executor.
-  const proposer = new DefaultLedgerService(
+  const proposerFor = (definition) => new DefaultLedgerService(
     pool,
     { async authorizeApproval() {} },
     lockTicketVersionForApproval,
-    new Map([["set_status", setStatus]]),
+    new Map([["set_status", definition]]),
     async () => false,
   );
-  async function enqueue(maxAttempts = 5, desiredStatus = "in_progress") {
+  const proposer = proposerFor(setStatus);
+  async function createTarget() {
     const { rows: [ids] } = await pool.query(`
       WITH project AS (INSERT INTO projects (name) VALUES ('Worker integration') RETURNING id),
       agent AS (
@@ -47,11 +48,18 @@ test("Class A worker on PostgreSQL", async (t) => {
       )
       SELECT project.id AS "projectId", agent.id AS "agentId", ticket.id AS "targetId"
       FROM project, agent, ticket`);
-    const action = await proposer.proposeAction({
-      ...ids, baseVersion: 1, actionType: "set_status", idempotencyKey: randomUUID(),
-      payload: { status: desiredStatus }, preview: { before: "open", after: desiredStatus },
-    });
-    await proposer.approveAction(action.id, {
+    return ids;
+  }
+  const proposalInput = (ids, payload) => ({
+    ...ids, baseVersion: 1, actionType: "set_status", idempotencyKey: randomUUID(),
+    payload, preview: { before: "open", after: payload?.status ?? null },
+  });
+  async function enqueue(maxAttempts = 5, {
+    service = proposer, payload = { status: "in_progress" },
+  } = {}) {
+    const ids = await createTarget();
+    const action = await service.proposeAction(proposalInput(ids, payload));
+    await service.approveAction(action.id, {
       projectId: ids.projectId, approvedPayloadHash: action.payloadHash,
       actorType: "person", actorId: "integration-reviewer",
     });
@@ -100,8 +108,37 @@ test("Class A worker on PostgreSQL", async (t) => {
       ["action_proposed", "action_approved", "action_executing", "action_succeeded"]);
   });
 
-  await t.test("an audit failure at commit rolls back the effect, result and state before retry", async () => {
-    const fixture = await enqueue();
+  await t.test("rejects invalid proposals without creating actions, audit events or jobs", async () => {
+    const ids = await createTarget();
+    for (const payload of [null, [], {}, { status: "invalid_status" }, { status: "done" }]) {
+      await assert.rejects(proposer.proposeAction(proposalInput(ids, payload)), /Invalid action payload/);
+    }
+    const { rows: [counts] } = await pool.query(`
+      SELECT (SELECT count(*)::int FROM actions WHERE project_id = $1) AS actions,
+             (SELECT count(*)::int FROM action_events e JOIN actions a ON a.id = e.action_id
+              WHERE a.project_id = $1) AS events,
+             (SELECT count(*)::int FROM jobs j JOIN actions a ON a.id = j.action_id
+              WHERE a.project_id = $1) AS jobs`, [ids.projectId]);
+    assert.deepEqual(counts, { actions: 0, events: 0, jobs: 0 });
+  });
+
+  await t.test("fails an approved historical invalid payload on its first claim", async () => {
+    // Model an older producer that allowed the payload and genuinely approved its hash.
+    const service = proposerFor({ ...setStatus, validatePayload: () => true });
+    const fixture = await enqueue(5, { service, payload: { status: "invalid_status" } });
+    assert.equal(await runJob(pool, ledger), true);
+    assert.equal(await runJob(pool, ledger), false);
+    assert.deepEqual(await snapshot(fixture), {
+      state: "failed", result: null, result_version: null, job: "completed", attempts: 1,
+      lease_token: null, lease_expires_at: null, ticket: "open", version: 1,
+    });
+    const history = await events(fixture);
+    assert.deepEqual(history.map(({ event_type }) => event_type),
+      ["action_proposed", "action_approved", "action_executing", "action_failed"]);
+    assert.deepEqual(history.at(-1).details, { cause: "invalid_payload" });
+  });
+
+  async function failSuccessAudit(t) {
     await pool.query(`
       CREATE FUNCTION test_fail_success_audit() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
@@ -112,17 +149,20 @@ test("Class A worker on PostgreSQL", async (t) => {
       DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.event_type = 'action_succeeded')
       EXECUTE FUNCTION test_fail_success_audit()
     `);
-    try {
-      assert.equal(await runJob(pool, ledger), true);
-      assert.deepEqual(await snapshot(fixture), {
-        state: "approved", result: null, result_version: null, job: "pending", attempts: 1,
-        lease_token: null, lease_expires_at: null, ticket: "open", version: 1,
-      });
-      assert.deepEqual((await events(fixture)).map(({ event_type }) => event_type),
-        ["action_proposed", "action_approved", "job_attempt_failed"]);
-    } finally {
-      await pool.query("DROP FUNCTION test_fail_success_audit() CASCADE");
-    }
+    t.after(() => pool.query("DROP FUNCTION IF EXISTS test_fail_success_audit() CASCADE"));
+  }
+
+  await t.test("an audit failure at commit rolls back the effect, result and state before retry", async (t) => {
+    const fixture = await enqueue();
+    await failSuccessAudit(t);
+    assert.equal(await runJob(pool, ledger), true);
+    assert.deepEqual(await snapshot(fixture), {
+      state: "approved", result: null, result_version: null, job: "pending", attempts: 1,
+      lease_token: null, lease_expires_at: null, ticket: "open", version: 1,
+    });
+    assert.deepEqual((await events(fixture)).map(({ event_type }) => event_type),
+      ["action_proposed", "action_approved", "job_attempt_failed"]);
+    await pool.query("DROP FUNCTION test_fail_success_audit() CASCADE");
     await pool.query("UPDATE jobs SET available_at = clock_timestamp() WHERE id = $1", [fixture.jobId]);
     assert.equal(await runJob(pool, ledger), true);
     const recovered = await snapshot(fixture);
@@ -152,8 +192,9 @@ test("Class A worker on PostgreSQL", async (t) => {
     assert.equal((await snapshot(fixture)).version, 2);
   });
 
-  await t.test("bounds exponential backoff and dead-letters exhausted work once", async () => {
-    const fixture = await enqueue(9, "invalid_status");
+  await t.test("bounds exponential backoff and dead-letters exhausted work once", async (t) => {
+    const fixture = await enqueue(9);
+    await failSuccessAudit(t);
     for (const delay of [1, 2, 4, 8, 16, 32, 60, 60, 60]) {
       await pool.query("UPDATE jobs SET available_at = clock_timestamp() WHERE id = $1", [fixture.jobId]);
       const before = (await pool.query("SELECT clock_timestamp() AS now")).rows[0].now;

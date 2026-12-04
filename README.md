@@ -104,7 +104,11 @@ on a single transaction client. Job completion checks the token and expiry
 against the database wall clock before commit. The executor returns success
 only after PostgreSQL acknowledges the commit.
 
-Transient execution failures release the lease and schedule a retry when the
+Action definitions validate payloads before proposal creation and before
+execution can apply an effect. A known invalid payload at execution records
+`invalid_payload`, fails the action, and completes the job in one transaction.
+Unexpected execution errors roll back the transaction. They release the
+lease and schedule a retry when the
 token is still current. An abandoned claim becomes available after its lease
 expires plus the same delay. The delay doubles from one second and caps at 60
 seconds. The default budget is five claims. Exhausted jobs become

@@ -2,17 +2,15 @@ import {
   claimNextJob, deadLetterExhaustedJobs, DefaultLedgerService, retryJob,
 } from "@jekro/ledger";
 import type { ActionDefinition } from "@jekro/ledger";
-import { TicketStatusSchema } from "@jekro/shared";
+import { SetTicketStatusPayloadSchema } from "@jekro/shared";
 import type { Pool } from "pg";
 
 export const setStatus: ActionDefinition = {
   staleness: "strict",
   effectClass: "reversible",
+  validatePayload: (payload) => SetTicketStatusPayloadSchema.safeParse(payload).success,
   async execute(client, { projectId, targetId, payload }) {
-    if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
-      throw new Error("Invalid set_status payload");
-    }
-    const status = TicketStatusSchema.exclude(["done"]).parse(payload.status);
+    const { status } = SetTicketStatusPayloadSchema.parse(payload);
     const { rows: [ticket] } = await client.query<{ status: string; version: number }>(
       `UPDATE tickets SET status = $3, version = version + 1
        WHERE project_id = $1 AND id = $2 RETURNING status, version`,

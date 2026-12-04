@@ -43,9 +43,10 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
     );
     return { result: { title: ticket.title }, resultVersion: ticket.version };
   };
+  const validatePayload = (payload) => typeof payload?.title === "string";
   const definitions = new Map([
-    ["set_title", { staleness: "strict", effectClass: "reversible", execute: updateTicket }],
-    ["append_note", { staleness: "none", effectClass: "compensatable",
+    ["set_title", { staleness: "strict", effectClass: "reversible", validatePayload, execute: updateTicket }],
+    ["append_note", { staleness: "none", effectClass: "compensatable", validatePayload,
       async execute(client, action) {
         const { rows: [ticket] } = await client.query(
           `UPDATE tickets SET title = title || $1, version = version + 1
@@ -55,7 +56,7 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
         return { result: { title: ticket.title }, resultVersion: ticket.version };
       },
     }],
-    ["expire_lease_after_effect", { staleness: "strict", effectClass: "reversible",
+    ["expire_lease_after_effect", { staleness: "strict", effectClass: "reversible", validatePayload,
       async execute(client, action) {
         const effect = await updateTicket(client, action);
         await client.query(`UPDATE jobs SET lease_expires_at = clock_timestamp()
@@ -64,7 +65,7 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
         return effect;
       },
     }],
-    ["throw_after_effect", { staleness: "strict", effectClass: "reversible",
+    ["throw_after_effect", { staleness: "strict", effectClass: "reversible", validatePayload,
       async execute(client, action) {
         await updateTicket(client, action);
         throw new Error("Effect failed");

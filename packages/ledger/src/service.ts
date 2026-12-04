@@ -90,6 +90,7 @@ export class DefaultLedgerService implements LedgerService {
       if (existing) return existing;
 
       const definition = this.definition(input.actionType);
+      if (!definition.validatePayload(input.payload)) throw new Error("Invalid action payload");
       const baseVersion = await this.lockTargetVersion(client, input.projectId, input.targetId);
       if (baseVersion === undefined) throw new Error("Proposal target not found");
       if (baseVersion !== input.baseVersion) {
@@ -301,8 +302,10 @@ export class DefaultLedgerService implements LedgerService {
               actionType: action.actionType,
             });
             if (permitted === false) cause = "scope_changed";
-            else if (permitted === true) effect = await definition.execute(client, action);
-            else throw new Error("Execution scope could not be established");
+            else if (permitted !== true) throw new Error("Execution scope could not be established");
+            // Classify invalid payloads before the effect has a chance to write.
+            else if (!definition.validatePayload(action.payload)) cause = "invalid_payload";
+            else effect = await definition.execute(client, action);
           }
         }
       }
