@@ -21,6 +21,8 @@ interface Actions {
   staleness_rule: StalenessRule | null;
   expires_at: Date;
   approved_at: Date | null;
+  result: Generated<JsonValue>;
+  result_version: Generated<number | null>;
   created_at: Generated<Date>;
 }
 

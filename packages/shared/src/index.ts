@@ -7,6 +7,8 @@ export const TicketStatusSchema = z.enum([
   "done",
 ]);
 
+export const SetTicketStatusPayloadSchema = z.object({ status: TicketStatusSchema.exclude(["done"]) });
+
 export type TicketStatus = z.infer<typeof TicketStatusSchema>;
 
 export const CreateTicketSchema = z.object({

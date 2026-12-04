@@ -251,10 +251,10 @@ Conventions:
 ## 9. Background processing
 
 - **Queue:** a `jobs` table. Workers claim rows with `FOR UPDATE SKIP LOCKED`.
-- **Lease and fencing:** claiming a job sets a random `lease_token` and a `lease_expires_at`. Long jobs renew the lease with a heartbeat. The worker's final transaction (apply the effect, set the action state, close the job) is conditional on its `lease_token`. If the lease expired and another worker claimed the job, the first worker's final update changes zero rows, so it aborts and discards its work.
-- **Crash handling:** if a worker dies, its lease expires and the job becomes available again. For class A actions, execution is one transaction, so a stale worker cannot leave a half-applied effect. For classes B and C, effects happen outside the transaction, so the fencing token protects only Jekro's own bookkeeping. Duplicate external effects are handled by provider idempotency keys or reconciliation (6.3).
-- **Retries:** exponential backoff with a maximum attempt count, then a dead-letter state surfaced as `needs_review`.
-- **Maintenance work in the worker:** the proposal expiry sweeper and a lease reaper.
+- **Lease and fencing:** claiming a Class A job sets a random `lease_token` and a 60-second expiry. The execution transaction locks the job and checks its lease at entry and again on the final job update. Either an expired lease or a different token aborts the transaction, including the effect, result, state and audit writes. Long-running jobs can use heartbeat renewal when introduced.
+- **Crash handling:** PostgreSQL rolls back the interrupted Class A transaction and the committed claim can be recovered after lease expiry and backoff. If the completion transaction committed but its response was lost, the completed job has cleared the lease and cannot be requeued with that token. For Classes B and C, the fencing token protects Jekro's bookkeeping. Duplicate external effects are handled by provider idempotency keys or reconciliation (6.3).
+- **Retries:** each claim consumes an attempt. A caught execution error reschedules with exponential backoff from one second up to 60 seconds. An abandoned claim uses the same delay from its lease expiry. The default budget is five attempts. Dead-lettering updates the job, moves the action to `needs_review`, and appends an audit event in one transaction.
+- **Maintenance work in the worker:** the proposal expiry sweeper and exhausted job processing. Claiming also recovers expired leases for jobs with attempts left.
 - **Why not Redis in M1:** one less service, and the state change and the enqueue commit together. The tradeoff is a lower throughput ceiling, which is fine at this scale. This is revisited if queue load ever becomes real.
 
 ## 10. Frontend

@@ -17,6 +17,7 @@
   "description": "",
   "dependencies": {
     "@jekro/ledger": "1.0.0",
+    "@jekro/shared": "1.0.0",
     "pg": "^8.23.1"
   }
 }

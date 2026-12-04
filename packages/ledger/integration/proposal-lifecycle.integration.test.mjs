@@ -35,29 +35,37 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
     assert.equal(projectId, scope.projectId);
     if (context.actorId === "denied") throw new Error("Forbidden");
   } };
-  const updateTicket = (client, action) => client.query(
-    "UPDATE tickets SET title = $1, version = version + 1 WHERE project_id = $2 AND id = $3",
-    [action.payload.title, action.projectId, action.targetId],
-  );
+  const updateTicket = async (client, action) => {
+    const { rows: [ticket] } = await client.query(
+      `UPDATE tickets SET title = $1, version = version + 1
+       WHERE project_id = $2 AND id = $3 RETURNING title, version`,
+      [action.payload.title, action.projectId, action.targetId],
+    );
+    return { result: { title: ticket.title }, resultVersion: ticket.version };
+  };
+  const validatePayload = (payload) => typeof payload?.title === "string";
   const definitions = new Map([
-    ["set_title", { staleness: "strict", effectClass: "reversible", execute: updateTicket }],
-    ["append_note", { staleness: "none", effectClass: "compensatable",
+    ["set_title", { staleness: "strict", effectClass: "reversible", validatePayload, execute: updateTicket }],
+    ["append_note", { staleness: "none", effectClass: "compensatable", validatePayload,
       async execute(client, action) {
-        await client.query(
-          "UPDATE tickets SET title = title || $1, version = version + 1 WHERE project_id = $2 AND id = $3",
+        const { rows: [ticket] } = await client.query(
+          `UPDATE tickets SET title = title || $1, version = version + 1
+           WHERE project_id = $2 AND id = $3 RETURNING title, version`,
           [action.payload.title, action.projectId, action.targetId],
         );
+        return { result: { title: ticket.title }, resultVersion: ticket.version };
       },
     }],
-    ["expire_lease_after_effect", { staleness: "strict", effectClass: "reversible",
+    ["expire_lease_after_effect", { staleness: "strict", effectClass: "reversible", validatePayload,
       async execute(client, action) {
-        await updateTicket(client, action);
+        const effect = await updateTicket(client, action);
         await client.query(`UPDATE jobs SET lease_expires_at = clock_timestamp()
           FROM actions WHERE jobs.action_id = actions.id AND actions.project_id = $1
             AND actions.state = 'executing'`, [action.projectId]);
+        return effect;
       },
     }],
-    ["throw_after_effect", { staleness: "strict", effectClass: "reversible",
+    ["throw_after_effect", { staleness: "strict", effectClass: "reversible", validatePayload,
       async execute(client, action) {
         await updateTicket(client, action);
         throw new Error("Effect failed");

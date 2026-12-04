@@ -91,7 +91,7 @@ test("upgrades an earlier SQL schema, preserves rows, and skips applied migratio
         'internal', 'reversible', 'prior-hash', target.version, now() + interval '1 day'
       FROM target, agent RETURNING id, state, base_version, payload_hash`, [ticket.id]);
 
-    for (const file of files.slice(4)) {
+    for (const file of files.slice(4, 5)) {
       await copyFile(new URL(file, sourceMigrations), join(migrations, file));
     }
     migrate();
@@ -103,6 +103,18 @@ test("upgrades an earlier SQL schema, preserves rows, and skips applied migratio
       pool.query("UPDATE actions SET staleness_rule = 'invalid' WHERE id = $1", [oldAction.id]),
       { code: "23514" },
     );
+
+    for (const file of files.slice(5)) {
+      await copyFile(new URL(file, sourceMigrations), join(migrations, file));
+    }
+    migrate();
+    const { rows: [upgradedAgent] } = await pool.query(`
+      SELECT ag.name, ag.is_active, ag.allowed_action_types
+      FROM agents ag JOIN actions a ON a.proposed_by_agent_id = ag.id WHERE a.id = $1`,
+    [oldAction.id]);
+    assert.deepEqual(upgradedAgent, {
+      name: "Historical agent", is_active: true, allowed_action_types: [],
+    });
 
     const history = await pool.query("SELECT version, checksum FROM schema_migrations ORDER BY version");
     assert.deepEqual(history.rows.map(({ version }) => version), files.map((file) => file.slice(0, -4)));

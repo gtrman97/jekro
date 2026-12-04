@@ -1,8 +1,11 @@
 import type { Pool } from "pg";
 
+import { retryDelay } from "./retry-job.js";
+
 export interface ClaimedJob {
   id: string;
   action_id: string;
+  project_id: string;
   attempts: number;
   lease_token: string;
   lease_expires_at: Date;
@@ -11,37 +14,28 @@ export interface ClaimedJob {
 export async function claimNextJob(pool: Pool): Promise<ClaimedJob | null> {
   const result = await pool.query<ClaimedJob>(`
     WITH next_job AS (
-      SELECT id
-      FROM jobs
-      
-    WHERE (
-        status = 'pending'
-        OR (
-            status = 'running'
-            AND lease_expires_at < NOW()
-        )
-    )
-    AND available_at <= NOW()
-    AND attempts < max_attempts
-
-      ORDER BY available_at, created_at, id
-      FOR UPDATE SKIP LOCKED
+      SELECT j.id, a.project_id
+      FROM jobs j JOIN actions a ON a.id = j.action_id
+      WHERE a.execution_class = 'internal'
+        AND a.state = 'approved'
+        AND j.available_at <= statement_timestamp()
+        AND j.attempts < j.max_attempts
+        AND (j.status = 'pending' OR (
+          j.status = 'running'
+          AND j.lease_expires_at + ${retryDelay} <= statement_timestamp()
+        ))
+      ORDER BY j.available_at, j.created_at, j.id
+      FOR UPDATE OF j SKIP LOCKED
       LIMIT 1
     )
     UPDATE jobs AS j
-    SET
-      status = 'running',
-      attempts = j.attempts + 1,
-      lease_token = gen_random_uuid(),
-      lease_expires_at = NOW() + INTERVAL '60 seconds'
+    SET status = 'running',
+        attempts = j.attempts + 1,
+        lease_token = gen_random_uuid(),
+        lease_expires_at = clock_timestamp() + INTERVAL '60 seconds'
     FROM next_job
     WHERE j.id = next_job.id
-    RETURNING
-      j.id,
-      j.action_id,
-      j.attempts,
-      j.lease_token,
-      j.lease_expires_at
+    RETURNING j.id, j.action_id, next_job.project_id, j.attempts, j.lease_token, j.lease_expires_at
   `);
 
   return result.rows[0] ?? null;

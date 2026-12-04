@@ -63,9 +63,8 @@ canonical proposal or its base version under the same key returns a conflict.
 
 Pass a positive proposal lifetime in seconds to `DefaultLedgerService` to
 override the seven-day default. PostgreSQL sets and checks the deadline.
-Expiry applies to pending proposals. To run the expiry sweep, build
-`@jekro/ledger`, set `DATABASE_URL`, and run `npm start -w @jekro/worker`.
-The worker sweeps one batch of up to 100 proposals each minute. The approval
+Expiry applies to pending proposals. The worker sweeps one batch of up
+to 100 proposals each minute. The approval
 transaction also expires and audits overdue proposals it encounters.
 
 The application supplies the approval authorizer, execution scope authorizer,
@@ -77,11 +76,44 @@ before the handler runs. Human
 and policy callers use `approveAction` with the hash they reviewed. The audit
 event records the person ID or the policy rule ID and version. Action
 handlers execute PostgreSQL effects on the transaction client supplied by
-the ledger. The Express action routes and production handler registration
-are pending in the tracker application.
+the ledger and return the result of those writes. The Express action routes
+and agent management are pending in the tracker application.
 
 Migration 0005 leaves the staleness rule unknown for historical rows. Their
 history is preserved, and outstanding work with an unknown rule requires a
 fresh proposal with a new key. Deploy the migration before starting updated
 callers, with older approval and execution processes stopped so they cannot
 bypass the new checks.
+
+## Class A execution
+
+After applying all migrations, run `npm run typecheck` to build the workspace
+dependencies and `npm start -w @jekro/worker` with `DATABASE_URL` set. The
+worker processes approved internal jobs. It registers `set_status` with
+strict staleness and records the status and new ticket version from the
+project-scoped update. The registered handler accepts `open`, `in_progress`, and `in_review`.
+Migration 0006
+gives existing agents an empty list of allowed action types. An agent needs
+an explicit grant for `set_status`. Apply the migration before starting the
+worker. Existing action and audit history is preserved.
+
+A claim consumes one attempt and grants a 60-second lease. The worker locks
+the job before the action, rechecks the approved change, checks the agent and
+target under row locks, and writes the effect, result, state and audit events
+on a single transaction client. Job completion checks the token and expiry
+against the database wall clock before commit. The executor returns success
+only after PostgreSQL acknowledges the commit.
+
+Action definitions validate payloads before proposal creation and before
+execution can apply an effect. A known invalid payload at execution records
+`invalid_payload`, fails the action, and completes the job in one transaction.
+Unexpected execution errors roll back the transaction. They release the
+lease and schedule a retry when the
+token is still current. An abandoned claim becomes available after its lease
+expires plus the same delay. The delay doubles from one second and caps at 60
+seconds. The default budget is five claims. Exhausted jobs become
+`dead_letter` and their actions become `needs_review` with an audit event.
+A definitive stale or unauthorized action instead records `failed` and
+completes its job. Inspect the action events and worker logs when reviewing
+dead letters. The worker only claims internal actions. The database retains
+`outcome_unknown` for later external execution classes.

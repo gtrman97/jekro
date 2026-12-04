@@ -13,6 +13,7 @@ import type {
   ApprovalAuthorizer,
   ApprovalContext,
   AuthorizeExecutionScope,
+  InternalActionResult,
   LedgerAction,
   LedgerProposal,
   LedgerService,
@@ -89,6 +90,7 @@ export class DefaultLedgerService implements LedgerService {
       if (existing) return existing;
 
       const definition = this.definition(input.actionType);
+      if (!definition.validatePayload(input.payload)) throw new Error("Invalid action payload");
       const baseVersion = await this.lockTargetVersion(client, input.projectId, input.targetId);
       if (baseVersion === undefined) throw new Error("Proposal target not found");
       if (baseVersion !== input.baseVersion) {
@@ -276,6 +278,7 @@ export class DefaultLedgerService implements LedgerService {
       }).compile());
 
       let cause: string | undefined;
+      let effect: InternalActionResult | undefined;
       if (!await this.matchesProposalHash(client, action, approval?.hash)) {
         cause = "proposal_changed";
       } else if (!await this.agentIsActive(client, action.projectId, action.proposed_by_agent_id)) {
@@ -299,18 +302,30 @@ export class DefaultLedgerService implements LedgerService {
               actionType: action.actionType,
             });
             if (permitted === false) cause = "scope_changed";
-            else if (permitted === true) await definition.execute(client, action);
-            else throw new Error("Execution scope could not be established");
+            else if (permitted !== true) throw new Error("Execution scope could not be established");
+            // Classify invalid payloads before the effect has a chance to write.
+            else if (!definition.validatePayload(action.payload)) cause = "invalid_payload";
+            else effect = await definition.execute(client, action);
           }
         }
       }
 
+      const serializedResult = JSON.stringify(effect?.result);
+      if (!cause && serializedResult === undefined) {
+        throw new Error("Internal action did not return an effect result");
+      }
+
       const status = cause ? "failed" : "succeeded";
-      await query(client, this.db.updateTable("actions").set({ state: status })
+      const transition = await query(client, this.db.updateTable("actions").set({
+        state: status,
+        result: serializedResult === undefined ? null : sql`${serializedResult}::jsonb`,
+        result_version: effect?.resultVersion ?? null,
+      })
         .where("project_id", "=", projectId)
         .where("id", "=", action.id)
         .where("state", "=", "executing")
         .compile());
+      if (transition.rowCount !== 1) throw new Error("Execution state changed");
       await query(client, this.db.insertInto("action_events").values({
         action_id: action.id,
         event_type: cause ? "action_failed" : "action_succeeded",
