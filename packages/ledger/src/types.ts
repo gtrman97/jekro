@@ -71,10 +71,16 @@ export type AuthorizeExecutionScope = (
   scope: { projectId: string; agentId: string; actionType: string },
 ) => Promise<boolean>;
 
+export interface InternalActionResult {
+  result: JsonValue;
+  resultVersion?: number;
+}
+
 export interface ActionDefinition {
   staleness: StalenessRule;
   effectClass: "reversible" | "compensatable" | "irreversible";
-  execute(client: PoolClient, action: ProposedChange & { projectId: string }): Promise<void>;
+  /** Apply the PostgreSQL effect and return its result using only the supplied transaction. */
+  execute(client: PoolClient, action: ProposedChange & { projectId: string }): Promise<InternalActionResult>;
 }
 
 export interface LedgerService {

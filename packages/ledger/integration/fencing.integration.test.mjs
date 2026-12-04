@@ -85,7 +85,7 @@ test("stale worker cannot complete a reclaimed job", async () => {
     // Simulate its lease expiring.
     await pool.query(
       `UPDATE jobs
-       SET lease_expires_at = NOW() - INTERVAL '1 second'
+       SET lease_expires_at = NOW() - INTERVAL '2 seconds'
        WHERE id = $1`,
       [jobId]
     );

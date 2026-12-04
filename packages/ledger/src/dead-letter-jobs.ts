@@ -15,20 +15,23 @@ export async function deadLetterExhaustedJobs(
   return withTransaction(pool, async (client) => {
     // 1. Find exhausted jobs and mark them dead-letter.
     const result = await client.query<ExhaustedJob>(`
-      UPDATE jobs
-      SET
-        status = 'dead_letter',
-        lease_token = NULL,
-        lease_expires_at = NULL
-      WHERE attempts >= max_attempts
-        AND (
-          status = 'pending'
-          OR (
-            status = 'running'
-            AND lease_expires_at < NOW()
-          )
-        )
-      RETURNING id, action_id, attempts, max_attempts
+      WITH exhausted AS (
+        SELECT j.id
+        FROM jobs j JOIN actions a ON a.id = j.action_id
+        WHERE a.execution_class = 'internal'
+          AND j.attempts >= j.max_attempts
+          AND (j.status = 'pending' OR (
+            j.status = 'running' AND j.lease_expires_at <= statement_timestamp()
+          ))
+        ORDER BY j.available_at, j.created_at, j.id
+        LIMIT 100
+        FOR UPDATE OF j SKIP LOCKED
+      )
+      UPDATE jobs j
+      SET status = 'dead_letter', lease_token = NULL, lease_expires_at = NULL
+      FROM exhausted
+      WHERE j.id = exhausted.id
+      RETURNING j.id, j.action_id, j.attempts, j.max_attempts
     `);
 
     // 2. Update the action and its audit history.

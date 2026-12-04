@@ -108,3 +108,11 @@ The sandbox and the real agent are the largest uncertainty, so M3 dates are the 
 - Complete the end-to-end API, worker, and UI workflow.
 
 These remaining tasks are required before declaring the full M1 execution system production-ready.
+
+### ADR-0008 Class A worker
+
+The worker executes approved `set_status` actions, stores effect results,
+and handles fenced retries and dead letters. PostgreSQL integration tests
+cover concurrent claims, rollback, worker termination and recovery, and
+execution-time agent revocation and staleness. The API approval and agent
+management routes and the browser demo remain part of the broader M1 slice.
