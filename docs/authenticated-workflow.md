@@ -1,0 +1,115 @@
+# Authenticated status-change workflow
+
+The API reads project roles from PostgreSQL using the subject of a verified
+human JWT. Agents authenticate with revocable project API keys and need an
+explicit `set_status` grant. Admins and Managers may approve. The API generates
+the preview from the ticket and derives the proposer and approver from their
+credentials. Approval accepts the hash shown on the proposal. The ledger
+checks the hash and ticket version and commits the approval event and job
+together. The worker applies the effect and records the result.
+
+## HTTP contract
+
+All paths below are relative to `/projects/:projectId`. Use
+`Authorization: Bearer <credential>` and `Content-Type: application/json` for POST
+bodies. Agents can use read routes with the `set_status` grant. Their action and
+event reads are limited to that type.
+
+| Method and path | Request and response |
+| --- | --- |
+| `GET /tickets/:ticketId` | Returns the ticket's ID, title, status and version. |
+| `POST /actions` | Agent only. Send an `Idempotency-Key` header (1–128 visible ASCII characters) and `{"actionType":"set_status","ticketId":"…","baseVersion":1,"payload":{"status":"in_progress"}}`. Returns the action ID, state, payload hash, base version and timestamps, with a `Location` header. Repeat the same body and key to retrieve the original action even after execution. |
+| `GET /actions/:actionId` | Returns the stored payload, preview, payload hash, base version, proposer ID, state and execution result. The preview has the shape `{"status":{"from":"open","to":"in_progress"}}`. |
+| `POST /actions/:actionId/approve` | Admin or Manager only. Send `{"payloadHash":"…"}` using the reviewed action's hash. Returns the approved action. A repeated approval returns 409 and creates no additional job. |
+| `GET /tickets/:ticketId/history?after=<cursor>` | Returns up to 100 events in ascending event ID order with actor, transition, details and successful execution result. Omit `after` for the first page and use `nextCursor` for the following page when present. |
+
+Success responses use 200. Missing or invalid credentials return 401. Project
+or capability denials return 403. Resource IDs absent from the selected project
+return 404. Conflict responses include a machine-readable `code` for cases such
+as `proposal_changed`, `stale_proposal`, `proposal_expired`, and
+`idempotency_conflict`. Invalid request data returns 400.
+
+## Run locally
+
+Use Node 24 and a disposable PostgreSQL database. Set `DATABASE_URL`, run
+`npm ci`, `npm run typecheck`, and `node apps/api/scripts/migrate.mjs` from the
+repository root. The seed below uses Bash, PostgreSQL's `psql`, OpenSSL, curl
+and jq. Each run creates a fresh project and Open ticket.
+
+```bash
+export JEKRO_JWT_SECRET="$(openssl rand -hex 32)"
+export REVIEWER_ID="$(node -e 'console.log(crypto.randomUUID())')"
+AGENT_KEY="$(node -e 'console.log("jekro_" + require("node:crypto").randomBytes(32).toString("base64url"))')"
+AGENT_HASH="$(printf '%s' "$AGENT_KEY" | openssl dgst -sha256 -r | cut -d' ' -f1)"
+read -r PROJECT_ID TICKET_ID < <(
+  psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Aqt -F ' ' \
+    -v reviewer="$REVIEWER_ID" -v key_hash="$AGENT_HASH" <<'SQL'
+WITH p AS (
+  INSERT INTO projects (name) VALUES ('Status demo') RETURNING id
+), t AS (
+  INSERT INTO tickets (project_id, title) SELECT id, 'Seeded issue' FROM p RETURNING id
+), a AS (
+  INSERT INTO agents (project_id, name, allowed_action_types)
+  SELECT id, 'Scripted agent', ARRAY['set_status'] FROM p RETURNING id, project_id
+), k AS (
+  INSERT INTO agent_keys (key_hash, project_id, agent_id)
+  SELECT :'key_hash', project_id, id FROM a RETURNING project_id
+), m AS (
+  INSERT INTO project_memberships (project_id, user_id, role)
+  SELECT id, :'reviewer', 'manager' FROM p RETURNING project_id
+)
+SELECT p.id, t.id FROM p, t, k, m;
+SQL
+)
+HUMAN_JWT="$(node --input-type=module -e '
+  import { SignJWT } from "jose";
+  console.log(await new SignJWT({}).setProtectedHeader({ alg: "HS256" })
+    .setIssuer("jekro").setAudience("jekro-api").setSubject(process.env.REVIEWER_ID)
+    .setExpirationTime("15m").sign(Buffer.from(process.env.JEKRO_JWT_SECRET)));
+')"
+```
+
+Start the API with `npm start -w @jekro/api` in a shell with the exported
+`DATABASE_URL` and `JEKRO_JWT_SECRET`. Run these commands from the seed shell:
+
+```bash
+PROJECT_URL="http://127.0.0.1:3000/projects/$PROJECT_ID"
+PROPOSAL="$(jq -nc --arg ticket "$TICKET_ID" \
+  '{actionType:"set_status",ticketId:$ticket,baseVersion:1,payload:{status:"in_progress"}}')"
+ACTION_ID="$(curl -fsS "$PROJECT_URL/actions" \
+  -H "Authorization: Bearer $AGENT_KEY" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: demo-status-1' -d "$PROPOSAL" | jq -r .id)"
+curl -fsS "$PROJECT_URL/tickets/$TICKET_ID" -H "Authorization: Bearer $HUMAN_JWT" | jq
+REVIEW="$(curl -fsS "$PROJECT_URL/actions/$ACTION_ID" -H "Authorization: Bearer $HUMAN_JWT")"
+printf '%s\n' "$REVIEW" | jq '{preview, payloadHash, proposerId, status}'
+```
+
+Confirm the ticket is still Open and review the diff before approving:
+
+```bash
+curl -fsS "$PROJECT_URL/actions/$ACTION_ID/approve" \
+  -H "Authorization: Bearer $HUMAN_JWT" -H 'Content-Type: application/json' \
+  -d "$(printf '%s' "$REVIEW" | jq -c '{payloadHash}')" | jq
+```
+
+Start the worker with `npm start -w @jekro/worker` using the same
+`DATABASE_URL`. Once it processes the job, the ticket should have
+`status: "in_progress"` and `version: 2`.
+
+```bash
+curl -fsS "$PROJECT_URL/tickets/$TICKET_ID" -H "Authorization: Bearer $HUMAN_JWT" | jq
+curl -fsS "$PROJECT_URL/tickets/$TICKET_ID/history" -H "Authorization: Bearer $HUMAN_JWT" | jq
+```
+
+History should show proposal by the agent, approval by the member, then
+execution and success. Repeat the proposal request with the same key to see
+the original action ID. The ticket version stays at 2.
+
+This slice provisions human subjects, memberships and agent keys directly in
+the local database. Registration, login and agent administration remain
+future API work. Use at least 32 random bytes of secret material for HS256,
+and keep the signing secret server-side. Agent credentials are 32 random
+bytes in unpadded base64url with a `jekro_` prefix. Store the SHA-256 digest of
+the full credential. Set `agent_keys.revoked_at` to revoke future API calls,
+or remove the agent's grant or deactivate the agent to prevent queued effects
+at the worker's authorization check.

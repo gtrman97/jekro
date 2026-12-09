@@ -85,8 +85,10 @@ export interface ActionDefinition {
   execute(client: PoolClient, action: ProposedChange & { projectId: string }): Promise<InternalActionResult>;
 }
 
+export type AuthorizeProposal = (client: PoolClient) => Promise<void>;
+
 export interface LedgerService {
-  proposeAction(input: ProposalInput): Promise<LedgerProposal>;
+  proposeAction(input: ProposalInput, authorize?: AuthorizeProposal): Promise<LedgerProposal>;
   approveAction(actionId: string, context: ApprovalContext): Promise<LedgerAction>;
   executeAction(projectId: string, jobId: string, leaseToken: string): Promise<LedgerAction>;
 }

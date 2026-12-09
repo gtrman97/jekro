@@ -4,6 +4,7 @@ export type {
   ApprovalAuthorizer,
   ApprovalContext,
   AuthorizeExecutionScope,
+  AuthorizeProposal,
   InternalActionResult,
   JsonValue,
   LedgerAction,
@@ -17,7 +18,7 @@ export type {
 
 export { sweepExpiredProposals } from "./expire-proposals.js";
 export { hashProposal } from "./proposal-hash.js";
-export { DefaultLedgerService, LedgerConflict } from "./service.js";
+export { DefaultLedgerService, LedgerConflict, LedgerNotFound } from "./service.js";
 
 export { claimNextJob } from "./claim-job.js";
 export { deadLetterExhaustedJobs } from "./dead-letter-jobs.js";

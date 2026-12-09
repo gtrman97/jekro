@@ -1,8 +1,10 @@
 import express from "express";
 import { handleError, notFound } from "./middleware/errors.ts";
 import { ticketRoutes } from "./routes/tickets.ts";
+import { workflowRoutes } from "./routes/workflow.ts";
+import type { WorkflowConfig } from "./routes/workflow.ts";
 
-export function createApp() {
+export function createApp(workflow?: WorkflowConfig) {
   const app = express();
   app.disable("x-powered-by");
 
@@ -11,6 +13,7 @@ export function createApp() {
     response.json({ status: "ok" });
   });
   routes.use(ticketRoutes);
+  if (workflow) routes.use(workflowRoutes(workflow));
 
   app.use(routes);
   app.use(notFound);

@@ -6,15 +6,17 @@
   "main": "index.js",
   "scripts": {
     "start": "node src/index.ts",
-    "test": "npm run build -w @jekro/shared && node --test test/*.test.mjs"
+    "test": "npm run build -w @jekro/shared && npm run build -w @jekro/ledger && node --test test/*.test.mjs"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "@jekro/ledger": "^1.0.0",
     "@jekro/shared": "1.0.0",
     "express": "^5.3.0",
+    "jose": "^6.3.1",
     "pg": "^8.23.1"
   },
   "devDependencies": {

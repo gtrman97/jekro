@@ -13,6 +13,7 @@ import type {
   ApprovalAuthorizer,
   ApprovalContext,
   AuthorizeExecutionScope,
+  AuthorizeProposal,
   InternalActionResult,
   LedgerAction,
   LedgerProposal,
@@ -65,12 +66,13 @@ export class DefaultLedgerService implements LedgerService {
     return agent?.is_active === true;
   }
 
-  async proposeAction(input: ProposalInput): Promise<LedgerProposal> {
+  async proposeAction(input: ProposalInput, authorize?: AuthorizeProposal): Promise<LedgerProposal> {
     const payloadHash = hashProposal(input);
     const payload = JSON.stringify(input.payload);
     const preview = JSON.stringify(input.preview);
 
     return withTransaction(this.pool, async (client) => {
+      await authorize?.(client);
       if (!await this.agentIsActive(client, input.projectId, input.agentId)) {
         throw new Error("Proposing agent is inactive or outside the project");
       }
@@ -92,7 +94,7 @@ export class DefaultLedgerService implements LedgerService {
       const definition = this.definition(input.actionType);
       if (!definition.validatePayload(input.payload)) throw new Error("Invalid action payload");
       const baseVersion = await this.lockTargetVersion(client, input.projectId, input.targetId);
-      if (baseVersion === undefined) throw new Error("Proposal target not found");
+      if (baseVersion === undefined) throw new LedgerNotFound("Proposal target not found");
       if (baseVersion !== input.baseVersion) {
         // A concurrent identical retry can still return the original proposal.
         const original = await findExisting();
@@ -152,7 +154,7 @@ export class DefaultLedgerService implements LedgerService {
       .where("id", "=", actionId)
       .forUpdate()
       .compile());
-    if (!action) throw new Error("Action not found");
+    if (!action) throw new LedgerNotFound("Action not found");
     return action;
   }
 
@@ -180,7 +182,7 @@ export class DefaultLedgerService implements LedgerService {
       await this.authorizer.authorizeApproval(client, action.id, action.projectId, context);
 
       if (action.state === "expired") return null;
-      if (action.state !== "proposed") throw new Error("Action is not awaiting approval");
+      if (action.state !== "proposed") throw new LedgerConflict("not_pending", "Action is not awaiting approval");
       if (await expireProposal(client, action.projectId, action.id)) return null;
       if (!await this.matchesProposalHash(client, action, context.approvedPayloadHash)) {
         throw new LedgerConflict("proposal_changed", "Approved payload does not match the proposal");
@@ -199,7 +201,7 @@ export class DefaultLedgerService implements LedgerService {
         const version = await this.lockTargetVersion(client, action.projectId, action.targetId);
         // The ticket lock may have taken long enough for the proposal to expire.
         if (await expireProposal(client, action.projectId, action.id)) return null;
-        if (version === undefined) throw new Error("Approval target not found");
+        if (version === undefined) throw new LedgerNotFound("Approval target not found");
         if (version !== action.base_version) {
           throw new LedgerConflict("stale_proposal", "Action is stale: target version has changed");
         }
@@ -345,9 +347,11 @@ export class LedgerConflict extends Error {
   readonly status = 409;
 
   constructor(
-    readonly code: "idempotency_conflict" | "proposal_changed" | "proposal_expired" | "stale_proposal" | "staleness_rule_changed",
+    readonly code: "not_pending" | "idempotency_conflict" | "proposal_changed" | "proposal_expired" | "stale_proposal" | "staleness_rule_changed",
     message: string,
   ) {
     super(message);
   }
 }
+
+export class LedgerNotFound extends Error {}
