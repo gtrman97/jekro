@@ -11,6 +11,12 @@ export const SetTicketStatusPayloadSchema = z.object({ status: TicketStatusSchem
 
 export type TicketStatus = z.infer<typeof TicketStatusSchema>;
 
+export const UpdateTicketStatusSchema = z.strictObject({
+  status: TicketStatusSchema,
+  expectedVersion: z.number().int().min(1).max(2_147_483_647),
+});
+export type UpdateTicketStatus = z.infer<typeof UpdateTicketStatusSchema>;
+
 export const CreateTicketSchema = z.object({
   title: z.string().trim().min(1),
 });
@@ -64,5 +70,6 @@ export const ProjectOverviewSchema = z.object({
   })),
   pendingApprovals: z.number().int().nonnegative(),
   mayApprove: z.boolean(),
+  mayUpdateTickets: z.boolean(),
 });
 export type ProjectOverview = z.infer<typeof ProjectOverviewSchema>;

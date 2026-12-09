@@ -79,6 +79,10 @@ export function canApprove(role: Role | undefined) {
   return role === "admin" || role === "manager";
 }
 
+export function canUpdateTickets(role: Role | undefined) {
+  return canApprove(role) || role === "developer";
+}
+
 export async function recheckProposalAgent(
   client: PoolClient, principal: AgentPrincipal, projectId: string, demoEnabled = false,
 ) {

@@ -4,6 +4,7 @@ import {
 } from "@mui/material";
 import ArrowBackRounded from "@mui/icons-material/ArrowBackRounded";
 import ChevronRightRounded from "@mui/icons-material/ChevronRightRounded";
+import ViewKanbanOutlined from "@mui/icons-material/ViewKanbanOutlined";
 import DashboardOutlined from "@mui/icons-material/DashboardOutlined";
 import FactCheckOutlined from "@mui/icons-material/FactCheckOutlined";
 import FolderOpenOutlined from "@mui/icons-material/FolderOpenOutlined";
@@ -15,6 +16,7 @@ import { Link, NavLink, Navigate, Route, Routes, useParams } from "react-router"
 import type { DemoSession, ProjectOverview, TicketStatus } from "@jekro/shared";
 import { ApiError, errorMessage, readProject, readTicket } from "./api.ts";
 import { AppearanceToggle } from "./AppearanceToggle.tsx";
+import { Board } from "./Board.tsx";
 import { Brand } from "./Brand.tsx";
 import { statusLabels, totalTickets } from "./dashboard-data.ts";
 
@@ -39,6 +41,7 @@ export function Workspace({ session, onExpired, onReset, resetPending, resetErro
       <nav aria-label="Workspace">
         <span className="sidebar-label">Workspace</span>
         <NavLink to="/workspace" end><DashboardOutlined fontSize="small" /> Overview</NavLink>
+        <NavLink to="/workspace/board"><ViewKanbanOutlined fontSize="small" /> Board</NavLink>
         <NavLink to="/workspace/tickets"><ListAltOutlined fontSize="small" /> Tickets</NavLink>
       </nav>
       <div className="sidebar-profile">
@@ -66,6 +69,8 @@ export function Workspace({ session, onExpired, onReset, resetPending, resetErro
         {project.isError && <Failure error={project.error} retry={() => void project.refetch()} />}
         {project.data && <Routes>
           <Route path="/workspace" element={<Dashboard project={project.data} />} />
+          <Route path="/workspace/board" element={<Board key={session.projectId} project={project.data}
+            session={session} onExpired={onExpired} disabled={resetPending || project.isError} />} />
           <Route path="/workspace/tickets" element={<TicketList project={project.data} standalone />} />
           <Route path="/workspace/tickets/:ticketId" element={<TicketDetail session={session} onExpired={onExpired} />} />
           <Route path="*" element={<Navigate to="/workspace" replace />} />

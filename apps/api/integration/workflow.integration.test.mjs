@@ -210,4 +210,55 @@ test("authenticated project workflow through the ledger and real worker", async 
     await pool.query("UPDATE agent_keys SET revoked_at = clock_timestamp() WHERE agent_id = $1", [local.agentId]);
     await propose(401);
   });
+  await t.test("only authorized people can update statuses and competing edits share a version fence", async () => {
+    const target = await fixture("Human edits");
+    const path = `${target.path}/tickets/${target.ticketId}/status`;
+    const writer = await member(target.projectId, "developer");
+    const admin = await member(target.projectId, "admin");
+    const submitter = await member(target.projectId, "submitter");
+    const body = { status: "in_review", expectedVersion: 1 };
+    const patch = (status, credential, payload = body, targetPath = path) =>
+      request(status, targetPath, { method: "PATCH", credential, body: payload });
+
+    await patch(401);
+    for (const credential of [submitter.jwt, outsider.jwt, target.key, other.key]) {
+      await patch(403, credential);
+    }
+    await patch(404, writer.jwt, body, `${target.path}/tickets/${local.ticketId}/status`);
+    await request(415, path, { method: "PATCH", credential: writer.jwt });
+    for (const invalid of [
+      { ...body, status: "closed" },
+      { ...body, expectedVersion: 0 },
+      { ...body, expectedVersion: "1" },
+      { ...body, expectedVersion: 1.5 },
+      { ...body, expectedVersion: 2_147_483_648 },
+      { ...body, actorId: admin.id },
+      { status: "in_review" },
+      { expectedVersion: 1 },
+      [],
+    ]) {
+      await patch(400, writer.jwt, invalid);
+    }
+    const firstNoop = await patch(200, admin.jwt, { status: "open", expectedVersion: 1 });
+    assert.equal(firstNoop.version, 1);
+    const race = await Promise.all(["in_review", "done"].map((status) =>
+      fetch(`http://127.0.0.1:${server.address().port}${path}`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${writer.jwt}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ status, expectedVersion: 1 }),
+      }),
+    ));
+    assert.deepEqual(race.map(({ status }) => status).sort(), [200, 409]);
+    const winner = await race.find(({ ok }) => ok).json();
+    assert.equal(winner.version, 2);
+    await patch(409, writer.jwt, { status: winner.status, expectedVersion: 1 });
+    assert.deepEqual(await patch(200, admin.jwt, { status: winner.status, expectedVersion: 2 }), winner);
+    const overview = await request(200, target.path, { credential: writer.jwt });
+    assert.equal(overview.mayUpdateTickets, true);
+    assert.equal(overview.mayApprove, false);
+    assert.deepEqual(overview.tickets, [winner]);
+    assert.deepEqual(overview.ticketCounts, { [winner.status]: 1 });
+    assert.equal((await request(200, target.path, { credential: submitter.jwt })).mayUpdateTickets, false);
+  });
+
 });

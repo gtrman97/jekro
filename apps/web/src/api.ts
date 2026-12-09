@@ -1,7 +1,7 @@
 import {
   DemoSessionSchema, ProjectOverviewSchema, TicketSummarySchema,
 } from "@jekro/shared";
-import type { DemoSession } from "@jekro/shared";
+import type { DemoSession, UpdateTicketStatus } from "@jekro/shared";
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -56,4 +56,15 @@ export async function readTicket(session: DemoSession, ticketId: string, signal:
 
 export function errorMessage(error: unknown) {
   return error instanceof ApiError ? error.message : "The workspace could not be reached. Try again.";
+}
+
+export async function patchTicketStatus(session: DemoSession, ticketId: string, update: UpdateTicketStatus) {
+  return TicketSummarySchema.parse(await json(
+    `/projects/${session.projectId}/tickets/${encodeURIComponent(ticketId)}/status`,
+    {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(update),
+    },
+  ));
 }
