@@ -58,16 +58,22 @@ test("board movement, version conflicts, request failures and demo reset in Chro
   await column("Done").getByText("No tickets").waitFor();
   await drag(open, "Done");
   await inColumn("Done", open);
-  await handle(open).focus();
-  await page.keyboard.press("Space");
-  await page.keyboard.press("ArrowLeft");
+  async function moveKeyboardDragToReview() {
+    await handle(open).and(page.locator("button:enabled")).waitFor();
+    await handle(open).focus();
+    await page.keyboard.press("Space");
+    // The card can render as dragged before the keyboard sensor resolves its starting column.
+    await page.waitForFunction(() =>
+      document.querySelector('[aria-live="assertive"]')?.textContent === "Done",
+    );
+    await page.keyboard.press("ArrowLeft");
+    await page.locator(".board-column.in_review[data-drop-target=true]").waitFor();
+  }
+  await moveKeyboardDragToReview();
   await page.keyboard.press("Escape");
+  await page.locator(".board-card[data-dragging=true]").waitFor({ state: "detached" });
   await inColumn("Done", open);
-  await handle(open).focus();
-  await page.keyboard.press("Space");
-  await page.waitForFunction(() => document.querySelector(".board-card[data-dragging=true]"));
-  await page.keyboard.press("ArrowLeft");
-  await page.locator(".board-column.in_review[data-drop-target=true]").waitFor();
+  await moveKeyboardDragToReview();
   await page.keyboard.press("Space");
   await inColumn("In Review", open);
 
