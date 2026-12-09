@@ -31,6 +31,7 @@ h1, h2, h3, p { margin: 0; }
   flex: none; padding: 3px; object-fit: contain;
   background: #fff; border-radius: 10px;
 }
+.brand-icon[data-dark] { background: var(--surface); }
 .welcome {
   min-height: 100vh; padding: 28px clamp(20px, 6vw, 84px);
   background: radial-gradient(ellipse at 75% 12%, var(--mui-palette-jekro-welcomeGlow), transparent 55%),
