@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import test from "node:test";
-import { DemoSessionSchema, ProjectOverviewSchema } from "@jekro/shared";
+import { DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema } from "@jekro/shared";
 import { decodeJwt, SignJWT } from "jose";
 import { Pool } from "pg";
 import { createWorkerLedger, runJob } from "../../worker/src/run-job.ts";
@@ -153,10 +153,100 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
   assert.equal(await runJob(pool, createWorkerLedger(pool)), false);
   assert.deepEqual(await readTicket(), updated);
 
+  await t.test("browser invocation, persisted review and exactly one worker effect", async () => {
+    const [target, executionStale] = one.tickets.filter((ticket) => ticket.status === "open" && ticket.id !== openTicket.id);
+    const ticketPath = (id) => `${firstPath}/tickets/${id}`;
+    const runPath = (id) => `${ticketPath(id)}/run-demo-agent`;
+    const invoke = { ...post, token: first.token, body: { expectedVersion: target.version } };
+    const invalid = { ...invoke, body: { expectedVersion: target.version, agentId: one.agents[0].id } };
+    await request(400, runPath(target.id), invalid);
+    await request(401, runPath(target.id), { ...invoke, token: undefined });
+    await disabled(401, runPath(target.id), invoke);
+    await disabled(404, `${normalPath}/tickets/${target.id}/run-demo-agent`, { ...invoke, token: plainToken });
+    await request(403, runPath(target.id), { ...invoke, token: key });
+    await request(403, runPath(target.id), { ...invoke, token: second.token });
+    await request(404, runPath(otherTicket.id), invoke);
+    await request(403, `${normalPath}/tickets/${target.id}/run-demo-agent`, { ...invoke, token: plainToken });
+    const done = one.tickets.find((ticket) => ticket.status === "done");
+    await request(409, runPath(done.id), { ...invoke, body: { expectedVersion: done.version } });
+
+    await pool.query("UPDATE project_memberships SET role = 'developer' WHERE project_id = $1 AND user_id = $2",
+      [first.projectId, firstClaims.sub]);
+    await request(403, runPath(target.id), invoke);
+    await pool.query("UPDATE project_memberships SET role = 'manager' WHERE project_id = $1 AND user_id = $2",
+      [first.projectId, firstClaims.sub]);
+
+    const workflowPath = `${ticketPath(target.id)}/agent-workflow`;
+    await request(403, workflowPath, { token: second.token });
+    const getWorkflow = async () => TicketAgentWorkflowSchema.parse(
+      (await request(200, workflowPath, { token: first.token })).data,
+    );
+    const [{ data: created }, { data: retried }] = await Promise.all(
+      [request(200, runPath(target.id), invoke), request(200, runPath(target.id), invoke)],
+    );
+    assert.deepEqual(retried, created);
+    const { ticket, proposals, agent } = await getWorkflow();
+    assert.deepEqual(ticket, target);
+    assert.equal(agent.id, one.agents[0].id);
+    assert.equal(proposals.length, 1);
+    assert.deepEqual(proposals[0].preview, { status: { from: "open" } });
+    assert.deepEqual(proposals[0].payload, { status: "in_progress" });
+    assert.equal(proposals[0].payloadHash, created.payloadHash);
+    assert.deepEqual((await overview(first)).pendingTicketIds, [target.id]);
+    assert.equal((await overview(first)).pendingApprovals, 2);
+    assert.equal((await pool.query("SELECT 1 FROM jobs WHERE action_id = $1", [created.id])).rowCount, 0);
+
+    const approvePath = (id) => `${firstPath}/actions/${id}/approve`;
+    const approval = { ...post, token: first.token, body: { payloadHash: created.payloadHash } };
+    await request(403, approvePath(created.id), { ...approval, token: second.token });
+    const { data: incorrect } = await request(409, approvePath(created.id), {
+      ...approval, body: { payloadHash: "0".repeat(64) },
+    });
+    assert.equal(incorrect.code, "proposal_changed");
+    assert.equal((await pool.query("SELECT 1 FROM jobs WHERE action_id = $1", [created.id])).rowCount, 0);
+    await request(200, approvePath(created.id), approval);
+    await request(409, approvePath(created.id), approval);
+    const queued = await getWorkflow();
+    assert.equal(queued.proposals[0].status, "approved");
+    assert.equal(queued.proposals[0].jobStatus, "pending");
+    assert.deepEqual(queued.ticket, target);
+    assert.equal((await pool.query("SELECT 1 FROM jobs WHERE action_id = $1", [created.id])).rowCount, 1);
+
+    const worker = createWorkerLedger(pool);
+    assert.equal(await runJob(pool, worker), true);
+    assert.equal(await runJob(pool, worker), false);
+    const executed = await getWorkflow();
+    assert.equal(executed.proposals[0].status, "succeeded");
+    assert.deepEqual(executed.ticket, { ...target, version: target.version + 1, status: "in_progress" });
+    assert.equal((await request(200, runPath(target.id), invoke)).data.id, created.id);
+    const history = RecentTicketHistorySchema.parse(
+      (await request(200, `${ticketPath(target.id)}/history?recent=true`, { token: first.token })).data,
+    );
+    assert.deepEqual(history.events.map((event) => [event.eventType, event.actorName]), [
+      ["action_succeeded", null], ["action_executing", null],
+      ["action_approved", "Demo reviewer"], ["action_proposed", agent.name],
+    ]);
+
+    const { data: staleAtExecution } = await request(200, runPath(executionStale.id), {
+      ...invoke, body: { expectedVersion: executionStale.version },
+    });
+    await request(200, approvePath(staleAtExecution.id), { ...approval, body: { payloadHash: staleAtExecution.payloadHash } });
+    const { data: newer } = await request(200, `${ticketPath(executionStale.id)}/status`, {
+      ...patch, body: { expectedVersion: executionStale.version, status: "in_review" },
+    });
+    assert.equal(await runJob(pool, worker), true);
+    const { data: failed } = await request(200, `${firstPath}/actions/${staleAtExecution.id}`, { token: first.token });
+    assert.equal(failed.status, "failed");
+    assert.deepEqual((await request(200, ticketPath(executionStale.id), { token: first.token })).data, newer);
+  });
+
   const { data: replacement } = await request(201, "/demo/reset", { ...post, token: first.token });
   assert.notEqual(replacement.projectId, first.projectId);
   await request(401, firstPath, { token: first.token });
   await request(401, statusPath, patch);
+  await request(401, `${firstPath}/tickets/${openTicket.id}/run-demo-agent`, {
+    ...post, token: first.token, body: { expectedVersion: openTicket.version },
+  });
   await request(401, "/demo/reset", { ...post, token: first.token });
   await request(401, `${firstPath}/tickets/${openTicket.id}`, { token: key });
   assert.equal((await overview(replacement)).pendingApprovals, 0);

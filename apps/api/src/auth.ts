@@ -8,7 +8,7 @@ import { ApiError } from "./middleware/errors.ts";
 type Role = "admin" | "manager" | "developer" | "submitter";
 type Agent = { id: string; projectId: string; allowedActions: string[] };
 type AgentPrincipal = Agent & { kind: "agent"; keyHash: string };
-type Person = { kind: "person"; id: string; demoProjectId?: string };
+export type Person = { kind: "person"; id: string; demoProjectId?: string };
 export type Principal = AgentPrincipal | Person;
 
 async function agentForKey(db: Pool | PoolClient, keyHash: string, demoEnabled: boolean, lock = false) {
@@ -90,4 +90,17 @@ export async function recheckProposalAgent(
   if (agent?.id !== principal.id || agent.projectId !== projectId || !agent.allowedActions.includes("set_status")) {
     throw new ApiError(403, "Project access denied");
   }
+}
+
+export async function lockDemoSession(client: PoolClient, principal: Person, projectId: string) {
+  if (principal.demoProjectId !== projectId) throw new ApiError(403, "Project access denied");
+
+  // Match cleanup's project-first order and reset's workspace-before-membership order.
+  const project = await client.query("SELECT id FROM projects WHERE id = $1 FOR KEY SHARE", [projectId]);
+  const session = await client.query(
+    `SELECT 1 FROM demo_workspaces WHERE project_id = $1 AND reviewer_id = $2
+       AND revoked_at IS NULL AND expires_at > clock_timestamp() FOR SHARE`,
+    [projectId, principal.id],
+  );
+  if (!project.rowCount || !session.rowCount) throw new ApiError(401, "Demo session expired");
 }

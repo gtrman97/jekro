@@ -14,13 +14,54 @@ node apps/api/scripts/migrate.mjs
 npm start -w @jekro/api
 ```
 
-In a second terminal, run `npm run dev -w @jekro/web` and open
-`http://localhost:5173`. Select **Try Demo**, open the ticket list, and select
-an issue to see its persisted status and version. The Overview shows persisted
-status totals, active agent grants, and the count of unexpired proposals awaiting
-approval. Open **Board** to move tickets between Open, In Progress, In Review, and Done. The initial approval count is zero. Compare a second independent
-browser profile to verify that it starts a separate sample. Use **Reset demo**
-to replace the current workspace and return to the Overview.
+Run the setup, environment exports, migration, and API start in the same
+terminal. In a second terminal, from the repository root, run the worker
+with the same database URL. The worker does not require the demo flag or JWT
+secret.
+
+```bash
+export DATABASE_URL=postgresql://jekro:jekro_dev_password@127.0.0.1:5435/jekro
+npm start -w @jekro/worker
+```
+
+In a third terminal, from the repository root, start Vite on IPv4. It proxies
+the API through the browser origin and needs no credentials.
+
+```bash
+npm run dev -w @jekro/web -- --host 127.0.0.1
+```
+
+Open `http://127.0.0.1:5173` and select **Try Demo**. Stop the frontend, worker,
+and API with Ctrl+C in their terminals, then run `docker compose down` to
+stop PostgreSQL while preserving its data.
+
+## Governed status change
+
+1. Open **Board**, select a ticket in **Open**, and select **Run Agent**.
+2. Review the persisted **Open → In Progress** proposal. The ticket stays Open.
+   Its card shows **Pending approval**, and Overview counts one pending approval.
+3. Select **Approve proposal**. The approval binds the stored proposal hash and
+   queues background execution. A fast worker may finish before the browser
+   displays an intermediate state.
+4. Verify **Executed**, the new status and version, and the proposal, approval,
+   start, and success events in **Action history**. Check the board and Overview,
+   then reload the ticket to verify persistence.
+
+## Stale proposal
+
+1. Run the scripted agent on another Open ticket and leave its proposal pending.
+2. Open **Board** and drag the ticket to **In Review**, or use its move menu.
+3. Open the ticket again. The proposal shows **Stale**, approval is disabled, and
+   the ticket remains In Review. The board removes the actionable badge.
+4. Overview still counts this unexpired `proposed` ledger record. The badge
+   also checks the ticket version. The API independently rejects stale approval
+   with `stale_proposal`, and no approval event or job is written for the rejection.
+
+Use **Reset demo** and confirm to revoke the current session and open a clean
+replacement workspace. New browser sessions are isolated. Reset retains old
+ledger records and revokes the old workspace's agent grants.
+
+Screenshots from the running demo are in [Browser workflow screenshots](screenshots/browser-agent-workflow/).
 
 `npm run build -w @jekro/web` produces `apps/web/dist`.
 `npm exec -w @jekro/web -- vite preview` serves that build locally, with
@@ -61,8 +102,8 @@ restored in the new workspace.
 `JEKRO_DEMO_ENABLED=true` enables the demo endpoints and accepts demo JWTs.
 The default is disabled. Use a dedicated database and a server-only
 `JEKRO_JWT_SECRET` of at least 32 bytes. Migration `0008_demo_workspaces`
-adds the demo registry. Apply it before starting the updated API. The marker
-table is additive. For an application rollback, disable the demo and retain the
+adds the demo registry. Apply it before starting the updated API. Migration `0009_index_ticket_actions` adds an index for bounded ticket proposal reads.
+Both changes are additive. For an application rollback, disable the demo and retain the
 migration and its records.
 
 Provisioning runs in one transaction. It creates a new project, a unique
@@ -75,13 +116,11 @@ Treat the bearer as sensitive. JavaScript on the same origin can access it.
 A duplicated tab can inherit the original tab's session. Use an independent
 browser profile for a separate visitor.
 
-Agent invocation is outside the browser demo. The seeded agent has no key by
-default. To exercise the existing workflow as an operator, use the
-[authenticated workflow guide](authenticated-workflow.md) for the API key
-format and hashing. Insert only the resulting digest for the seeded agent's
-project and agent IDs. Keep the raw credential in your terminal. Demo agent
-keys require a live, enabled demo workspace. Run the worker separately for
-approved actions. Work already approved before natural session expiration may
+Browser invocation requires the active demo reviewer and Manager or Admin access.
+The API resolves the seeded agent and its `set_status` grant inside the ledger
+transaction. No agent key is needed. The operator API remains available for
+scoped credentials via the [authenticated workflow guide](authenticated-workflow.md).
+Work already approved before natural session expiration may
 finish. Reset removes the old reviewer's membership and deactivates its agents.
 An effect that has already passed its locked authorization check can complete
 before reset commits.
@@ -101,7 +140,11 @@ limit is 20 new workspaces per rolling minute across API processes. At most
 and sustained anonymous traffic can temporarily exhaust them. Put a public
 deployment behind an ingress rate limiter and monitor capacity. Use a
 dedicated demo database and plan its lifecycle before repeatedly provisioning
-operator keys or creating ledger history.
+operator keys or creating ledger history. Interactive workspaces with proposals
+count toward the 200-workspace cap even after reset or expiry. Repeated human
+changes back to Open can create additional ticket versions and proposal records
+within one session. Per-workspace execution capacity and a retention policy
+for public deployments remain follow-ups.
 
 ## HTTP contracts
 
@@ -115,9 +158,30 @@ an added `/api` prefix at its origin.
 | `POST /demo/reset` | Same response as provisioning. Requires the current demo Bearer token. |
 | `GET /projects/:projectId` | Human membership required. Returns project ID and name, up to 100 tickets sorted by title and ID, all ticket counts by status, up to 100 active agents with grants, pending approval count, `mayApprove` and `mayUpdateTickets`. Zero-count statuses may be absent. |
 | `GET /projects/:projectId/tickets/:ticketId` | Existing project-scoped ticket detail contract. |
+| `GET /projects/:projectId/tickets/:ticketId/agent-workflow` | Human project membership required. Returns a ticket snapshot, the active demo agent when available, and up to 10 newest status proposals with their persisted payload, preview, hash, state, expiry, and job status. |
+| `POST /projects/:projectId/tickets/:ticketId/run-demo-agent` | Requires an active demo reviewer with approval access and JSON `{"expectedVersion":1}`. Returns the ledger proposal and its Location. |
+| `POST /projects/:projectId/actions/:actionId/approve` | Existing hash-bound approval with JSON `{"payloadHash":"…"}`. Approval and job enqueue commit together. |
+| `GET /projects/:projectId/tickets/:ticketId/history?recent=true` | Returns the 100 newest persisted events and a `hasMore` flag; the existing ascending cursor mode remains available. |
 | `PATCH /projects/:projectId/tickets/:ticketId/status` | Accepts `{"status":"in_review","expectedVersion":1}` as JSON and returns the persisted `{id,title,status,version}`. |
 
-Demo endpoints return 404 when disabled. Demo POST requests require
+The invocation key is derived from ticket ID and expected version within the
+project and scripted agent scope. Concurrent submissions and retries of that
+version return the original proposal, including after execution. A new version
+can be proposed only while the ticket is Open. The ledger still locks and
+validates the target and rejects a stale new proposal. Repeat approval can
+return `not_pending` after the first approval commits; it cannot enqueue a
+second job. The UI refreshes persisted state after mutation failures.
+
+The browser polls approved work every two seconds for up to two minutes from
+approval. A delayed job can be checked with **Check status**, by returning to
+the ticket, or by reloading. History refreshes the newest page each time so
+events whose IDs were allocated before a later commit can still appear.
+Execution start may only be visible in history if the worker completes between
+polls. Policy changes and general stale proposal lifecycle management are
+outside the demo.
+
+Demo provisioning and reset endpoints return 404 when disabled. Existing
+demo tokens are rejected when the demo is disabled. Demo provisioning and reset requests require
 `Content-Type: application/json` and take no body. The API provides no
 cross-origin grants. Missing or invalid authentication returns 401, forbidden
 scope returns 403, and non-JSON demo POST requests return 415. Provisioning
@@ -159,7 +223,12 @@ With the local disposable demo API and Vite server running, run
 existing Chromium executable, or install Playwright's Chromium with
 `npm exec -w @jekro/web -- playwright-core install chromium`.
 Use `JEKRO_BROWSER_URL` if the app is served on a different local URL.
-The browser test creates and resets its own demo workspace.
+The browser tests create and reset their own demo workspaces. To assert the
+worker delay deterministically on a disposable database, leave the standalone
+worker stopped and set `JEKRO_BROWSER_WORKER_DATABASE_URL` to the same URL as
+the running API. The workflow test starts the actual worker after asserting
+the queued state, then stops it on completion. Set `JEKRO_WORKFLOW_SCREENSHOTS`
+to an absolute output directory to capture screenshots during the browser suite.
 
 Run `npm run typecheck`, `npm run lint`, `npm test`,
 `npm run test:integration`, and `npm run build -w @jekro/web`. See the

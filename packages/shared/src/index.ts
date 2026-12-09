@@ -63,6 +63,8 @@ export const ProjectOverviewSchema = z.object({
   name: z.string(),
   tickets: z.array(TicketSummarySchema),
   ticketCounts: z.partialRecord(TicketStatusSchema, z.number().int().nonnegative()),
+  pendingTicketIds: z.array(ResourceIdSchema).default([]),
+  lastInFlightApprovalAt: z.iso.datetime().nullable().default(null),
   agents: z.array(z.object({
     id: ResourceIdSchema,
     name: z.string(),
@@ -73,3 +75,46 @@ export const ProjectOverviewSchema = z.object({
   mayUpdateTickets: z.boolean(),
 });
 export type ProjectOverview = z.infer<typeof ProjectOverviewSchema>;
+
+export const RunDemoAgentSchema = z.strictObject({
+  expectedVersion: UpdateTicketStatusSchema.shape.expectedVersion,
+});
+
+const actionStatus = z.enum([
+  "proposed", "approved", "executing", "succeeded", "failed", "rejected", "expired",
+  "outcome_unknown", "needs_review", "compensating", "compensated",
+]);
+
+export const TicketAgentWorkflowSchema = z.object({
+  ticket: TicketSummarySchema,
+  agent: z.object({ id: ResourceIdSchema, name: z.string() }).nullable(),
+  proposals: z.array(z.object({
+    id: ResourceIdSchema,
+    proposerName: z.string(),
+    status: actionStatus,
+    payload: SetTicketStatusPayloadSchema,
+    preview: z.object({ status: z.object({ from: TicketStatusSchema }) }),
+    payloadHash: ApproveActionSchema.shape.payloadHash,
+    baseVersion: z.number().int().positive(),
+    createdAt: z.iso.datetime(),
+    expiresAt: z.iso.datetime(),
+    expired: z.boolean(),
+    approvedAt: z.iso.datetime().nullable(),
+    jobStatus: z.string().nullable(),
+  })),
+});
+export type TicketAgentWorkflow = z.infer<typeof TicketAgentWorkflowSchema>;
+
+export const RecentTicketHistorySchema = z.object({
+  events: z.array(z.object({
+    id: HistoryCursorSchema,
+    eventType: z.string(),
+    actorType: z.string().nullable(),
+    actorId: z.string().nullable(),
+    actorName: z.string().nullable(),
+    actionType: z.string(),
+    createdAt: z.iso.datetime(),
+    details: z.object({ cause: z.string().optional() }).nullable(),
+  })),
+  hasMore: z.boolean(),
+});

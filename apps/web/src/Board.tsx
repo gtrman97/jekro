@@ -128,6 +128,7 @@ export function Board({ project, session, onExpired, disabled }: {
               </p>}
               {columns[status].map((ticket) => (
                 <Card key={ticket.id} ticket={ticket} canMove={canMove}
+                  pendingApproval={project.pendingTicketIds.includes(ticket.id)}
                   saving={saving && move.variables?.ticketId === ticket.id}
                   onMove={(destination) => submit(ticket, destination)} />
               ))}
@@ -163,10 +164,11 @@ function Column({ status, count, isDestination, children }: {
   </Paper>;
 }
 
-function Card({ ticket, canMove, saving, onMove }: {
+function Card({ ticket, canMove, saving, pendingApproval, onMove }: {
   ticket: TicketSummary;
   canMove: boolean;
   saving: boolean;
+  pendingApproval: boolean;
   onMove: (status: TicketStatus) => void;
 }) {
   const [menu, setMenu] = useState<HTMLElement | null>(null);
@@ -195,6 +197,7 @@ function Card({ ticket, canMove, saving, onMove }: {
       </div>
     </div>
     <Link className="board-ticket-link" to={`/workspace/tickets/${ticket.id}`}>{ticket.title}</Link>
+    {pendingApproval && <span className="board-approval">Pending approval</span>}
     <Menu anchorEl={menu} open={Boolean(menu)} onClose={() => setMenu(null)}
       slotProps={{ list: { "aria-label": `Move ${ticket.title} to another status` } }}>
       {boardStatuses.filter((status) => status !== ticket.status).map((status) => (

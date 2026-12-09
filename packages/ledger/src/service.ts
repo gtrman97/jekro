@@ -20,6 +20,7 @@ import type {
   LedgerService,
   LockApprovalTargetVersion,
   ProposalInput,
+  TransactionAuthorization,
 } from "./types.js";
 
 const DEFAULT_PROPOSAL_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -176,8 +177,10 @@ export class DefaultLedgerService implements LedgerService {
     return stored?.exact === true && hashProposal(action) === expectedHash;
   }
 
-  async approveAction(actionId: string, context: ApprovalContext): Promise<LedgerAction> {
+  async approveAction(actionId: string, context: ApprovalContext, authorizeSession?: TransactionAuthorization): Promise<LedgerAction> {
     const approved = await withTransaction(this.pool, async (client) => {
+      // Lock session scope before action and membership rows to coordinate with reset.
+      await authorizeSession?.(client);
       const action = await this.lockAction(client, context.projectId, actionId);
       await this.authorizer.authorizeApproval(client, action.id, action.projectId, context);
 
@@ -207,6 +210,8 @@ export class DefaultLedgerService implements LedgerService {
         }
       }
 
+      // The action and target locks may have outlasted the session.
+      await authorizeSession?.(client);
       const result = await query(client, this.db.updateTable("actions")
         .set({ state: "approved", approved_at: sql`statement_timestamp()` })
         .where("project_id", "=", action.projectId)

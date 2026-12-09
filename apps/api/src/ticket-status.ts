@@ -1,6 +1,6 @@
 import type { TicketSummary, UpdateTicketStatus } from "@jekro/shared";
 import type { Pool } from "pg";
-import { canUpdateTickets, projectRole } from "./auth.ts";
+import { canUpdateTickets, lockDemoSession, projectRole } from "./auth.ts";
 import type { Principal } from "./auth.ts";
 import { ApiError } from "./middleware/errors.ts";
 
@@ -15,18 +15,7 @@ export async function updateTicketStatus(
   let discardClient = false;
   try {
     await client.query("BEGIN");
-    if (principal.demoProjectId) {
-      if (principal.demoProjectId !== projectId) throw new ApiError(403, "Project access denied");
-
-      // Follow cleanup's project-first lock order and reset's workspace-before-membership order.
-      const project = await client.query("SELECT id FROM projects WHERE id = $1 FOR KEY SHARE", [projectId]);
-      const session = await client.query(
-        `SELECT 1 FROM demo_workspaces WHERE project_id = $1 AND reviewer_id = $2
-           AND revoked_at IS NULL AND expires_at > clock_timestamp() FOR SHARE`,
-        [projectId, principal.id],
-      );
-      if (!project.rowCount || !session.rowCount) throw new ApiError(401, "Demo session expired");
-    }
+    if (principal.demoProjectId) await lockDemoSession(client, principal, projectId);
     if (!canUpdateTickets(await projectRole(client, projectId, principal.id, true))) {
       throw new ApiError(403, "Project access denied");
     }
