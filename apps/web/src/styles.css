@@ -28,8 +28,8 @@ h1, h2, h3, p { margin: 0; }
 
 .brand { display: flex; align-items: center; gap: 11px; font-size: 23px; font-weight: 760; letter-spacing: -.055em; }
 .brand-icon {
-  display: grid; place-items: center; width: 35px; height: 35px;
-  background: var(--mui-palette-jekro-icon); border-radius: 10px; color: var(--mui-palette-jekro-onIcon);
+  flex: none; padding: 3px; object-fit: contain;
+  background: #fff; border-radius: 10px;
 }
 .welcome {
   min-height: 100vh; padding: 28px clamp(20px, 6vw, 84px);
