@@ -60,3 +60,6 @@ jobs:
 
       - name: Run PostgreSQL integration tests
         run: npm run test:integration
+
+      - name: Build browser application
+        run: npm run build -w @jekro/web

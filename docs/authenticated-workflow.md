@@ -17,6 +17,7 @@ event reads are limited to that type.
 
 | Method and path | Request and response |
 | --- | --- |
+| `GET /` | Human members only. Returns the project overview and dashboard counts. See the [browser demo contract](browser-demo.md#http-contracts). |
 | `GET /tickets/:ticketId` | Returns the ticket's ID, title, status and version. |
 | `POST /actions` | Agent only. Send an `Idempotency-Key` header (1–128 visible ASCII characters) and `{"actionType":"set_status","ticketId":"…","baseVersion":1,"payload":{"status":"in_progress"}}`. Returns the action ID, state, payload hash, base version and timestamps, with a `Location` header. Repeat the same body and key to retrieve the original action even after execution. |
 | `GET /actions/:actionId` | Returns the stored payload, preview, payload hash, base version, proposer ID, state and execution result. The preview has the shape `{"status":{"from":"open","to":"in_progress"}}`. |
@@ -105,8 +106,10 @@ History should show proposal by the agent, approval by the member, then
 execution and success. Repeat the proposal request with the same key to see
 the original action ID. The ticket version stays at 2.
 
-This slice provisions human subjects, memberships and agent keys directly in
-the local database. Registration, login and agent administration remain
+This terminal workflow provisions human subjects, memberships and agent keys
+directly in the local database. The [browser demo](browser-demo.md) provisions
+separate reviewer sessions without operator credentials. General registration,
+login and agent administration remain
 future API work. Use at least 32 random bytes of secret material for HS256,
 and keep the signing secret server-side. Agent credentials are 32 random
 bytes in unpadded base64url with a `jekro_` prefix. Store the SHA-256 digest of

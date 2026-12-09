@@ -8,26 +8,33 @@ import { ApiError } from "./middleware/errors.ts";
 type Role = "admin" | "manager" | "developer" | "submitter";
 type Agent = { id: string; projectId: string; allowedActions: string[] };
 type AgentPrincipal = Agent & { kind: "agent"; keyHash: string };
-export type Principal = AgentPrincipal | { kind: "person"; id: string };
+type Person = { kind: "person"; id: string; demoProjectId?: string };
+export type Principal = AgentPrincipal | Person;
 
-async function agentForKey(db: Pool | PoolClient, keyHash: string, lock = false) {
+async function agentForKey(db: Pool | PoolClient, keyHash: string, demoEnabled: boolean, lock = false) {
   const { rows: [agent] } = await db.query<Agent>(
     `SELECT a.id, a.project_id AS "projectId", a.allowed_action_types AS "allowedActions"
      FROM agent_keys k JOIN agents a ON (a.project_id, a.id) = (k.project_id, k.agent_id)
      WHERE k.key_hash = $1 AND k.revoked_at IS NULL AND a.is_active
+       AND NOT EXISTS (
+         SELECT FROM demo_workspaces d WHERE d.project_id = a.project_id
+           AND (NOT $2::boolean OR d.revoked_at IS NOT NULL OR d.expires_at <= statement_timestamp())
+       )
      ${lock ? "FOR SHARE OF a, k" : ""}`,
-    [keyHash],
+    [keyHash, demoEnabled],
   );
   return agent;
 }
 
-export async function authenticate(request: Request, pool: Pool, jwtSecret: Uint8Array) {
+export async function authenticate(
+  request: Request, pool: Pool, jwtSecret: Uint8Array, demoEnabled = false,
+): Promise<Principal> {
   const bearer = /^Bearer ([^\s]+)$/i.exec(request.get("authorization") ?? "")?.[1];
   if (!bearer) throw new ApiError(401, "Authentication required");
 
   if (/^jekro_[A-Za-z0-9_-]{43}$/.test(bearer)) {
     const keyHash = createHash("sha256").update(bearer).digest("hex");
-    const agent = await agentForKey(pool, keyHash);
+    const agent = await agentForKey(pool, keyHash, demoEnabled);
     if (!agent) throw new ApiError(401, "Invalid credentials");
     return { kind: "agent", keyHash, ...agent } satisfies Principal;
   }
@@ -40,7 +47,18 @@ export async function authenticate(request: Request, pool: Pool, jwtSecret: Uint
       requiredClaims: ["sub", "exp"],
     });
     const subject = ResourceIdSchema.safeParse(payload.sub);
-    if (subject.success) return { kind: "person", id: subject.data } satisfies Principal;
+    if (subject.success) {
+      if (payload.demoProjectId === undefined) return { kind: "person", id: subject.data };
+      const scope = ResourceIdSchema.safeParse(payload.demoProjectId);
+      if (demoEnabled && scope.success) {
+        const session = await pool.query(
+          `SELECT 1 FROM demo_workspaces WHERE project_id = $1 AND reviewer_id = $2
+             AND revoked_at IS NULL AND expires_at > statement_timestamp()`,
+          [scope.data, subject.data],
+        );
+        if (session.rowCount) return { kind: "person", id: subject.data, demoProjectId: scope.data };
+      }
+    }
   } catch (error) {
     if (!(error instanceof errors.JOSEError)) throw error;
   }
@@ -61,8 +79,10 @@ export function canApprove(role: Role | undefined) {
   return role === "admin" || role === "manager";
 }
 
-export async function recheckProposalAgent(client: PoolClient, principal: AgentPrincipal, projectId: string) {
-  const agent = await agentForKey(client, principal.keyHash, true);
+export async function recheckProposalAgent(
+  client: PoolClient, principal: AgentPrincipal, projectId: string, demoEnabled = false,
+) {
+  const agent = await agentForKey(client, principal.keyHash, demoEnabled, true);
   if (agent?.id !== principal.id || agent.projectId !== projectId || !agent.allowedActions.includes("set_status")) {
     throw new ApiError(403, "Project access denied");
   }

@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import test from "node:test";
+import { DemoSessionSchema, ProjectOverviewSchema } from "@jekro/shared";
+import { decodeJwt, SignJWT } from "jose";
+import { Pool } from "pg";
+import { createApp } from "../src/server.ts";
+
+test("isolated demo sessions, project overview and reset against PostgreSQL", async (t) => {
+  const url = new URL(process.env.TEST_DATABASE_URL);
+  assert.ok(["localhost", "127.0.0.1"].includes(url.hostname));
+  assert.equal(url.pathname, "/jekro_test");
+  const pool = new Pool({ connectionString: url.href });
+  const jwtSecret = randomBytes(32);
+  const servers = [];
+  t.after(async () => {
+    try {
+      await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+      await pool.query("TRUNCATE projects CASCADE");
+    } finally {
+      await pool.end();
+    }
+  });
+
+  async function start(demoEnabled) {
+    const server = createApp({ pool, jwtSecret, demoEnabled }).listen(0, "127.0.0.1");
+    servers.push(server);
+    await once(server, "listening");
+    return async function request(status, path, { token, method = "GET", json = false, body, key } = {}) {
+      const headers = new Headers();
+      if (token) headers.set("Authorization", `Bearer ${token}`);
+      if (json || body) headers.set("Content-Type", "application/json");
+      if (key) headers.set("Idempotency-Key", key);
+      const response = await fetch(`http://127.0.0.1:${server.address().port}${path}`, {
+        method, headers, body: body ? JSON.stringify(body) : undefined,
+      });
+      const data = await response.json();
+      assert.equal(response.status, status, `${method} ${path}: ${JSON.stringify(data)}`);
+      return { response, data };
+    };
+  }
+
+  const request = await start(true);
+  const disabled = await start(false);
+  const post = { method: "POST", json: true };
+  const enroll = async () => {
+    const { response, data } = await request(201, "/demo/session", post);
+    assert.deepEqual(Object.keys(data).sort(), ["expiresAt", "projectId", "token"]);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    return DemoSessionSchema.parse(data);
+  };
+  const overview = async (session) => ProjectOverviewSchema.parse(
+    (await request(200, `/projects/${session.projectId}`, { token: session.token })).data,
+  );
+
+  await disabled(404, "/demo");
+  await disabled(404, "/demo/session", post);
+  await disabled(404, "/demo/reset", post);
+  await request(200, "/demo");
+  await request(415, "/demo/session", { method: "POST" });
+  await request(401, "/demo/reset", post);
+  const [first, second] = await Promise.all([enroll(), enroll()]);
+  assert.notEqual(first.projectId, second.projectId);
+  const firstClaims = decodeJwt(first.token);
+  assert.notEqual(firstClaims.sub, decodeJwt(second.token).sub);
+  assert.equal(firstClaims.demoProjectId, first.projectId);
+  assert.equal(Date.parse(first.expiresAt), firstClaims.exp * 1000);
+  assert.ok(firstClaims.exp - firstClaims.iat >= 3590 && firstClaims.exp - firstClaims.iat <= 3600);
+  assert.equal((await pool.query("SELECT 1 FROM agent_keys")).rowCount, 0);
+  await disabled(401, `/projects/${first.projectId}`, { token: first.token });
+
+  const one = await overview(first);
+  const two = await overview(second);
+  assert.deepEqual(one.ticketCounts, { open: 3, in_progress: 2, in_review: 2, done: 1 });
+  assert.equal(one.tickets.length, 8);
+  assert.equal(one.mayApprove, true);
+  assert.equal(one.pendingApprovals, 0);
+  assert.equal(one.agents.length, 1);
+  assert.deepEqual(one.agents[0].allowedActions, ["set_status"]);
+  assert.ok(one.tickets.every((ticket) => !two.tickets.some(({ id }) => id === ticket.id)));
+
+  const firstPath = `/projects/${first.projectId}`;
+  const secondPath = `/projects/${second.projectId}`;
+  const openTicket = one.tickets.find(({ status }) => status === "open");
+  const otherTicket = two.tickets[0];
+  const body = {
+    actionType: "set_status", ticketId: openTicket.id, baseVersion: openTicket.version,
+    payload: { status: "in_progress" },
+  };
+  await request(401, firstPath);
+  await request(200, `${firstPath}/tickets/${openTicket.id}`, { token: first.token });
+  await request(404, `${firstPath}/tickets/${otherTicket.id}`, { token: first.token });
+  await request(403, `${firstPath}/actions`, { method: "POST", token: first.token, body });
+
+  const { rows: [normal] } = await pool.query("INSERT INTO projects (name) VALUES ('Non-demo') RETURNING id");
+  const normalPath = `/projects/${normal.id}`;
+  const plainReviewer = randomUUID();
+  await pool.query("INSERT INTO project_memberships VALUES ($1, $2, 'manager')", [normal.id, plainReviewer]);
+  const plainToken = await new SignJWT({}).setProtectedHeader({ alg: "HS256" }).setIssuer("jekro")
+    .setAudience("jekro-api").setSubject(plainReviewer).setExpirationTime("10m").sign(jwtSecret);
+  await request(200, normalPath, { token: plainToken });
+  await request(403, "/demo/reset", { ...post, token: plainToken });
+  await request(403, firstPath, { token: plainToken });
+
+  // An accidental membership outside the issued scope must not extend the demo principal.
+  await pool.query("INSERT INTO project_memberships VALUES ($1, $2, 'manager'), ($3, $2, 'manager')",
+    [second.projectId, firstClaims.sub, normal.id]);
+  await request(403, normalPath, { token: first.token });
+  await request(403, secondPath, { token: first.token });
+  await request(403, `${secondPath}/tickets/${otherTicket.id}`, { token: first.token });
+  await request(403, `${secondPath}/tickets/${otherTicket.id}/history`, { token: first.token });
+
+  // Operators can provision the existing scoped agent credential outside the browser.
+  const key = `jekro_${randomBytes(32).toString("base64url")}`;
+  await pool.query("INSERT INTO agent_keys (key_hash, project_id, agent_id) VALUES ($1, $2, $3)",
+    [createHash("sha256").update(key).digest("hex"), first.projectId, one.agents[0].id]);
+  await request(403, firstPath, { token: key });
+  await request(403, secondPath, { token: key });
+  await request(403, normalPath, { token: key });
+  await request(403, "/demo/reset", { ...post, token: key });
+  const { data: action } = await request(200, `${firstPath}/actions`, {
+    method: "POST", token: key, body, key: "demo-integration",
+  });
+  assert.equal((await overview(first)).pendingApprovals, 1);
+  const approvalPath = `${firstPath}/actions/${action.id}/approve`;
+  await request(403, approvalPath, {
+    method: "POST", token: second.token, body: { payloadHash: action.payloadHash },
+  });
+  assert.equal((await overview(second)).pendingApprovals, 0);
+
+  const { data: replacement } = await request(201, "/demo/reset", { ...post, token: first.token });
+  assert.notEqual(replacement.projectId, first.projectId);
+  await request(401, firstPath, { token: first.token });
+  await request(401, "/demo/reset", { ...post, token: first.token });
+  await request(401, `${firstPath}/tickets/${openTicket.id}`, { token: key });
+  assert.equal((await overview(replacement)).pendingApprovals, 0);
+  assert.deepEqual(await overview(second), two);
+  assert.equal((await pool.query("SELECT 1 FROM action_events WHERE action_id = $1", [action.id])).rowCount, 1);
+  assert.equal((await pool.query("SELECT 1 FROM projects WHERE id = $1", [normal.id])).rowCount, 1);
+
+  // Expired pristine workspaces can be reclaimed; action history remains append-only.
+  await pool.query(`UPDATE demo_workspaces SET created_at = now() - interval '2 hours',
+    expires_at = now() - interval '1 hour' WHERE project_id = ANY($1::uuid[])`,
+  [[first.projectId, second.projectId]]);
+  await request(401, secondPath, { token: second.token });
+  await enroll();
+  assert.equal((await pool.query("SELECT 1 FROM projects WHERE id = $1", [second.projectId])).rowCount, 0);
+  assert.equal((await pool.query("SELECT 1 FROM action_events WHERE action_id = $1", [action.id])).rowCount, 1);
+
+  await pool.query(`WITH seeded AS (
+    INSERT INTO projects (name) SELECT 'Throttle fixture' FROM generate_series(1, 20) RETURNING id
+  )
+  INSERT INTO demo_workspaces (project_id, reviewer_id, expires_at)
+  SELECT id, gen_random_uuid(), now() + interval '1 hour' FROM seeded`);
+  const limited = await request(429, "/demo/session", post);
+  assert.equal(limited.response.headers.get("Retry-After"), "60");
+  const resetLimited = await request(429, "/demo/reset", { ...post, token: replacement.token });
+  assert.equal(resetLimited.response.headers.get("Retry-After"), "60");
+  await overview(replacement);
+});

@@ -1,6 +1,11 @@
 # jekro
 An AI-native issue tracker where people and AI agents work tickets side by side, with a built-in ledger that records, approves, and safely executes every agent action.
 
+## Browser demo
+
+[Start the browser demo](docs/browser-demo.md) to explore a private engineering
+workspace with persisted tickets, agent grants, and approval counts.
+
 ## API development
 
 Build the workspace dependencies with `npm run typecheck`, then start
