@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Alert, Button, CircularProgress } from "@mui/material";
 import ArrowForwardRounded from "@mui/icons-material/ArrowForwardRounded";
+import { AppearanceToggle } from "./AppearanceToggle.tsx";
 import { Brand } from "./Brand.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
@@ -10,12 +11,12 @@ import { restoreSession, saveSession } from "./session.ts";
 import { Workspace } from "./Workspace.tsx";
 
 export function App() {
-  const [current, setCurrent] = useState(() => restoreSession(window.sessionStorage));
+  const [current, setCurrent] = useState(() => restoreSession());
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const endSession = useCallback(() => {
-    saveSession(window.sessionStorage, null);
+    saveSession(undefined, null);
     setCurrent({ session: null, expired: true });
     queryClient.removeQueries({ queryKey: ["workspace"] });
     void navigate("/", { replace: true });
@@ -38,7 +39,7 @@ export function App() {
   const begin = useMutation({
     mutationFn: (previous?: DemoSession) => openDemo(previous),
     onSuccess: (next) => {
-      saveSession(window.sessionStorage, next);
+      saveSession(undefined, next);
       setCurrent({ session: next, expired: false });
       queryClient.removeQueries({ queryKey: ["workspace"] });
       void navigate("/workspace", { replace: true });
@@ -73,7 +74,7 @@ function Welcome({ expired, start, pending, error }: {
 }) {
   const available = useQuery({ queryKey: ["demo-availability"], queryFn: demoAvailable });
   return <div className="welcome">
-    <header><Brand /></header>
+    <header className="welcome-header"><Brand /><AppearanceToggle /></header>
     <main className="welcome-main">
       <section className="welcome-card" aria-labelledby="welcome-title">
         <h1 id="welcome-title">Engineering work,<br />with agents in the loop.</h1>
