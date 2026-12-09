@@ -280,7 +280,12 @@ h1, h2, h3, p { margin: 0; }
 .board-approval {
   display: block;
   margin-top: .375rem;
-  color: var(--mui-palette-warning-main);
+  color: var(--mui-palette-jekro-tileText);
   font-size: .75rem;
   font-weight: 700;
+}
+
+.workflow-proposal .proposal-awaiting {
+  background: var(--mui-palette-jekro-approvalSurface);
+  color: var(--mui-palette-jekro-tileText);
 }

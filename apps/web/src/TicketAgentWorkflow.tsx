@@ -55,8 +55,8 @@ export function TicketAgentWorkflow({ workflow, mayApprove, disabled, busy, runn
           <Stack spacing={1.5}>
             <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap", justifyContent: "space-between" }}>
               <Typography component="h3" sx={{ fontWeight: 700 }}>Change ticket status</Typography>
-              <Chip size="small" label={state} color={state === "Executed" ? "success"
-                : state === "Awaiting approval" || state === "Stale" ? "warning" : "default"} />
+              <Chip size="small" label={state} color={state === "Executed" ? "success" : "default"}
+                className={state === "Awaiting approval" ? "proposal-awaiting" : undefined} />
             </Stack>
             <dl className="workflow-preview">
               <div><dt>{proposal.baseVersion === workflow.ticket.version ? "Current status" : "Status at proposal"}</dt>
