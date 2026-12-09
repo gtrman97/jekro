@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Skeleton,
 } from "@mui/material";
@@ -11,10 +11,12 @@ import FolderOpenOutlined from "@mui/icons-material/FolderOpenOutlined";
 import ListAltOutlined from "@mui/icons-material/ListAltOutlined";
 import RefreshRounded from "@mui/icons-material/RefreshRounded";
 import SmartToyOutlined from "@mui/icons-material/SmartToyOutlined";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, NavLink, Navigate, Route, Routes, useParams } from "react-router";
 import type { DemoSession, ProjectOverview, TicketStatus } from "@jekro/shared";
-import { ApiError, errorMessage, readProject, readTicket } from "./api.ts";
+import { ApiError, approveProposal, errorMessage, readAgentWorkflow, readProject, runDemoAgent } from "./api.ts";
+import { inFlight, workflowPollingInterval } from "./agent-workflow-data.ts";
+import { TicketActionHistory, TicketAgentWorkflow } from "./TicketAgentWorkflow.tsx";
 import { AppearanceToggle } from "./AppearanceToggle.tsx";
 import { Board } from "./Board.tsx";
 import { Brand } from "./Brand.tsx";
@@ -31,6 +33,9 @@ export function Workspace({ session, onExpired, onReset, resetPending, resetErro
   const project = useQuery({
     queryKey: ["workspace", session.projectId],
     queryFn: ({ signal }) => readProject(session, signal),
+    enabled: !resetPending,
+    refetchInterval: (query) => query.state.error instanceof ApiError && query.state.error.status === 401
+      ? false : workflowPollingInterval(query.state.data?.lastInFlightApprovalAt),
   });
   useUnauthorized(project.error, onExpired);
 
@@ -72,7 +77,8 @@ export function Workspace({ session, onExpired, onReset, resetPending, resetErro
           <Route path="/workspace/board" element={<Board key={session.projectId} project={project.data}
             session={session} onExpired={onExpired} disabled={resetPending || project.isError} />} />
           <Route path="/workspace/tickets" element={<TicketList project={project.data} standalone />} />
-          <Route path="/workspace/tickets/:ticketId" element={<TicketDetail session={session} onExpired={onExpired} />} />
+          <Route path="/workspace/tickets/:ticketId" element={<TicketDetailRoute session={session} onExpired={onExpired}
+            mayApprove={project.data.mayApprove} disabled={resetPending || project.isError} />} />
           <Route path="*" element={<Navigate to="/workspace" replace />} />
         </Routes>}
       </main>
@@ -188,23 +194,76 @@ function Status({ status }: { status: TicketStatus }) {
   return <span className={`ticket-status ${status}`}><span className="status-dot" />{statusLabels[status]}</span>;
 }
 
-function TicketDetail({ session, onExpired }: { session: DemoSession; onExpired: () => void }) {
+interface TicketDetailProps {
+  session: DemoSession;
+  onExpired: () => void;
+  mayApprove: boolean;
+  disabled: boolean;
+}
+
+function TicketDetailRoute(props: TicketDetailProps) {
   const { ticketId = "" } = useParams();
-  const ticket = useQuery({
-    queryKey: ["workspace", session.projectId, "ticket", ticketId],
-    queryFn: ({ signal }) => readTicket(session, ticketId, signal),
+  return <TicketDetail key={`${props.session.projectId}/${ticketId}`} {...props} ticketId={ticketId} />;
+}
+
+type WorkflowCommand = { version: number } | { id: string; payloadHash: string };
+
+function TicketDetail({ session, onExpired, mayApprove, disabled, ticketId }: TicketDetailProps & { ticketId: string }) {
+  const client = useQueryClient();
+  const submitting = useRef(false);
+  const workspaceKey = ["workspace", session.projectId];
+  const workflow = useQuery({
+    queryKey: [...workspaceKey, "ticket", ticketId],
+    queryFn: ({ signal }) => readAgentWorkflow(session, ticketId, signal),
+    enabled: !disabled,
+    refetchInterval: ({ state }) => {
+      if (state.error instanceof ApiError && state.error.status === 401) return false;
+      return state.data?.proposals.some((proposal) =>
+        inFlight(proposal) && workflowPollingInterval(proposal.approvedAt)) ? 2_000 : false;
+    },
   });
-  useUnauthorized(ticket.error, onExpired);
+  const command = useMutation({
+    mutationFn: (request: WorkflowCommand) => "version" in request
+      ? runDemoAgent(session, ticketId, request.version)
+      : approveProposal(session, request.id, request.payloadHash),
+    async onSettled() {
+      try {
+        await client.invalidateQueries({ queryKey: workspaceKey });
+      } finally {
+        submitting.current = false;
+      }
+    },
+  });
+  useUnauthorized(workflow.error, onExpired);
+  useUnauthorized(command.error, onExpired);
+  const submit = (request: WorkflowCommand) => {
+    if (submitting.current || disabled || workflow.isError) return;
+    submitting.current = true;
+    command.mutate(request);
+  };
+  const approval = command.variables && "id" in command.variables ? command.variables : undefined;
+  const staleId = command.error instanceof ApiError && command.error.code === "stale_proposal" ? approval?.id : undefined;
+  const data = workflow.data;
+
   return <>
     <Button component={Link} to="/workspace/tickets" startIcon={<ArrowBackRounded />}>Back to tickets</Button>
-    {ticket.isPending && <Loading label="Loading ticket" />}
-    {ticket.isError && <Failure error={ticket.error} retry={() => void ticket.refetch()} />}
-    {ticket.data && <section className="panel ticket-detail">
-      <h1>{ticket.data.title}</h1>
-      <dl>
-        <div><dt>Status</dt><dd><Status status={ticket.data.status} /></dd></div>
-        <div><dt>Version</dt><dd>{ticket.data.version}</dd></div>
-      </dl>
-    </section>}
+    {workflow.isPending && <Loading label="Loading ticket" />}
+    {workflow.isError && <Failure error={workflow.error} retry={() => void workflow.refetch()} />}
+    {command.error && !staleId && <Alert severity="error">{errorMessage(command.error)}</Alert>}
+    {data && <>
+      <section className="panel ticket-detail">
+        <h1>{data.ticket.title}</h1>
+        <dl>
+          <div><dt>Status</dt><dd><Status status={data.ticket.status} /></dd></div>
+          <div><dt>Version</dt><dd>{data.ticket.version}</dd></div>
+        </dl>
+      </section>
+      <TicketAgentWorkflow workflow={data} mayApprove={mayApprove} disabled={disabled || workflow.isError}
+        busy={command.isPending} running={command.isPending && !approval}
+        approving={command.isPending ? approval?.id : undefined} staleId={staleId}
+        run={() => submit({ version: data.ticket.version })} approve={({ id, payloadHash }) => submit({ id, payloadHash })}
+        refresh={() => void client.invalidateQueries({ queryKey: workspaceKey })} />
+      <TicketActionHistory history={data.history} />
+    </>}
   </>;
 }

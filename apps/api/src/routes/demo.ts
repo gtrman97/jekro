@@ -5,6 +5,7 @@ import { SignJWT } from "jose";
 import type { TicketStatus } from "@jekro/shared";
 import { authenticate } from "../auth.ts";
 import { ApiError } from "../middleware/errors.ts";
+import { demoAgentName } from "../demo-agent.ts";
 import type { WorkflowConfig } from "./workflow.ts";
 
 const demoTickets: ReadonlyArray<readonly [string, TicketStatus]> = [
@@ -56,7 +57,15 @@ export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
            AND NOT EXISTS (SELECT FROM agent_keys WHERE project_id = p.id)
          FOR UPDATE OF p`,
       );
-      const retiredIds = retired.map(({ project_id }) => project_id);
+      // A proposal can commit while cleanup waits for the project lock. Recheck
+      // under that lock in a fresh statement before deleting any workspace rows.
+      const candidates = retired.map(({ project_id }) => project_id);
+      const retiredIds = candidates.length ? (await client.query<{ id: string }>(
+        `SELECT id FROM projects p WHERE id = ANY($1::uuid[])
+           AND NOT EXISTS (SELECT FROM actions WHERE project_id = p.id)
+           AND NOT EXISTS (SELECT FROM agent_keys WHERE project_id = p.id)`,
+        [candidates],
+      )).rows.map(({ id }) => id) : [];
       if (retiredIds.length) {
         for (const table of ["project_memberships", "tickets", "agents", "demo_workspaces"]) {
           await client.query(`DELETE FROM ${table} WHERE project_id = ANY($1::uuid[])`, [retiredIds]);
@@ -98,7 +107,7 @@ export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
       );
       await client.query(
         `INSERT INTO agents (project_id, name, allowed_action_types)
-         VALUES ($1, 'Scripted status agent', ARRAY['set_status'])`, [projectId],
+         VALUES ($1, $2, ARRAY['set_status'])`, [projectId, demoAgentName],
       );
       const { rows: [workspace] } = await client.query<{ expiration: number }>(
         `INSERT INTO demo_workspaces (project_id, reviewer_id, expires_at)

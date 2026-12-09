@@ -1,0 +1,164 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { chromium } from "playwright-core";
+
+const screenshotDirectory = process.env.JEKRO_WORKFLOW_SCREENSHOTS;
+const workerDatabase = process.env.JEKRO_BROWSER_WORKER_DATABASE_URL;
+
+test("scripted proposals, human review, worker execution and stale proposals in Chromium", async (t) => {
+  const browser = await chromium.launch({ executablePath: process.env.JEKRO_CHROMIUM_PATH });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 920 }, colorScheme: "light" });
+  page.setDefaultTimeout(8000);
+  const base = process.env.JEKRO_BROWSER_URL ?? "http://127.0.0.1:5173";
+  const navigate = (name) => page.getByRole("navigation").getByRole("link", { name, exact: true }).click();
+  const column = (status) => page.getByRole("region", { name: status, exact: true });
+  const card = (status, title) => column(status).getByRole("article").filter({ hasText: title });
+  const openTicket = (status, title) => card(status, title).getByRole("link", { name: title, exact: true }).click();
+  const approval = page.getByRole("button", { name: "Approve proposal" });
+  const run = page.getByRole("button", { name: "Run Agent", exact: true });
+  const detail = page.locator(".ticket-detail dd");
+  const history = page.getByRole("region", { name: "Action history" });
+  const preview = page.getByRole("article", { name: "Status change proposal" });
+  const ready = page.getByRole("heading", { name: "Agent workflow" });
+  const firstTitle = "Add a retry budget to webhook delivery";
+  const staleTitle = "Document the database restore runbook";
+
+  async function screenshot(name) {
+    if (!screenshotDirectory) return;
+    await mkdir(screenshotDirectory, { recursive: true });
+    await page.screenshot({ path: join(screenshotDirectory, `${name}.png`), fullPage: true, animations: "disabled" });
+  }
+
+  await page.goto(base);
+  await page.getByRole("button", { name: "Try Demo" }).click();
+  await navigate("Board");
+
+  const workflowPath = "**/api/projects/*/tickets/*/agent-workflow";
+  const requested = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route(workflowPath, async (route) => {
+    requested.resolve();
+    await release.promise;
+    await route.abort("failed");
+  }, { times: 1 });
+  try {
+    await openTicket("Open", firstTitle);
+    await requested.promise;
+    await page.getByText("Loading ticket", { exact: true }).waitFor();
+  } finally {
+    release.resolve();
+  }
+  await page.getByRole("alert").getByRole("button", { name: "Retry" }).click();
+  await ready.waitFor();
+  await page.getByText("Scripted demo agent", { exact: true }).waitFor();
+  assert.deepEqual(await detail.allTextContents(), ["Open", "1"]);
+  await screenshot("01-before-invocation-light");
+
+  await run.focus();
+  await page.keyboard.press("Enter");
+  await preview.getByText("Awaiting approval", { exact: true }).waitFor();
+  assert.deepEqual(await preview.locator("dd").allTextContents(), ["Open", "In Progress"]);
+  assert.deepEqual(await detail.allTextContents(), ["Open", "1"]);
+  await history.getByText("Agent proposed a status change", { exact: true }).waitFor();
+  await screenshot("02-pending-proposal-light");
+
+  await navigate("Overview");
+  assert.equal(await page.locator(".approval b").textContent(), "1");
+  await navigate("Board");
+  await card("Open", firstTitle).getByText("Pending approval", { exact: true }).waitFor();
+  await screenshot("03-kanban-pending-light");
+  await openTicket("Open", firstTitle);
+  await approval.focus();
+  await page.keyboard.press("Enter");
+
+  if (workerDatabase) {
+    await preview.getByText("Queued", { exact: true }).waitFor();
+    await preview.getByText("Approved. Waiting for the background worker.", { exact: true }).waitFor();
+    assert.deepEqual(await detail.allTextContents(), ["Open", "1"]);
+    await history.getByText("Reviewer approved the change and queued execution", { exact: true }).waitFor();
+    assert.equal(await history.getByText("Worker changed the ticket status").count(), 0);
+    const worker = spawn(process.execPath, ["src/index.ts"], {
+      cwd: new URL("../../worker/", import.meta.url),
+      env: { ...process.env, DATABASE_URL: workerDatabase }, stdio: "inherit",
+    });
+    const exit = once(worker, "exit");
+    t.after(async () => {
+      if (worker.exitCode === null) worker.kill("SIGTERM");
+      await exit;
+    });
+  }
+
+  await preview.getByText("Executed", { exact: true }).waitFor();
+  assert.deepEqual(await detail.allTextContents(), ["In Progress", "2"]);
+  await history.getByText("Worker changed the ticket status", { exact: true }).waitFor();
+  await history.getByText("Worker started execution", { exact: true }).waitFor();
+  assert.equal(await history.getByText("Worker changed the ticket status", { exact: true }).count(), 1);
+  await screenshot("04-executed-with-history-light");
+  await page.reload();
+  await preview.getByText("Executed", { exact: true }).waitFor();
+  assert.deepEqual(await detail.allTextContents(), ["In Progress", "2"]);
+  await navigate("Overview");
+  await page.waitForFunction(() => [...document.querySelectorAll(".metric strong")].map((node) =>
+    node.textContent).join(",") === "2,3,2,1");
+  assert.equal(await page.locator(".approval b").textContent(), "0");
+
+  await navigate("Board");
+  await card("In Progress", firstTitle).waitFor();
+  await openTicket("Open", staleTitle);
+  await run.click();
+  await preview.getByText("Awaiting approval", { exact: true }).waitFor();
+  await navigate("Board");
+  await card("Open", staleTitle).getByText("Pending approval").waitFor();
+  await page.getByRole("button", { name: `Move ${staleTitle}`, exact: true }).click();
+  await page.getByRole("menuitem", { name: "In Review", exact: true }).click();
+  await card("In Review", staleTitle).waitFor();
+  assert.equal(await card("In Review", staleTitle).getByText("Pending approval").count(), 0);
+  await openTicket("In Review", staleTitle);
+  await preview.getByText("Stale", { exact: true }).waitFor();
+  await preview.getByRole("alert").getByText(/ticket changed/).waitFor();
+  assert.equal(await approval.isDisabled(), true);
+  assert.deepEqual(await detail.allTextContents(), ["In Review", "2"]);
+  assert.equal(await history.locator("li").count(), 1);
+  await page.getByRole("button", { name: "Dark mode" }).click();
+  await screenshot("05-stale-proposal-dark");
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  assert.equal(await approval.isDisabled(), true);
+  await screenshot("06-stale-proposal-dark-mobile");
+
+  await navigate("Overview");
+  assert.equal(await page.locator(".approval b").textContent(), "1");
+
+  // Simulate another tab committing an edit after the approval screen's last read.
+  const raceTitle = "Expose queue depth on the health dashboard";
+  await navigate("Board");
+  await openTicket("Open", raceTitle);
+  await run.click();
+  await preview.getByText("Awaiting approval", { exact: true }).waitFor();
+  const session = await page.evaluate(() => JSON.parse(sessionStorage.getItem("jekro-demo-session")));
+  const ticketPath = new URL(page.url()).pathname.replace("/workspace", "");
+  const humanEdit = await page.request.patch(`${base}/api/projects/${session.projectId}${ticketPath}/status`, {
+    headers: { Authorization: `Bearer ${session.token}` }, data: { expectedVersion: 1, status: "in_review" },
+  });
+  assert.equal(humanEdit.status(), 200);
+  const rejected = page.waitForResponse((response) => response.url().endsWith("/approve"));
+  await approval.click();
+  assert.equal((await rejected).status(), 409);
+  assert.equal((await (await rejected).json()).code, "stale_proposal");
+  await preview.getByText("Stale", { exact: true }).waitFor();
+  await page.locator(".ticket-detail").getByText("In Review", { exact: true }).waitFor();
+  assert.equal(await history.locator("li").count(), 1);
+
+  await navigate("Overview");
+  await page.getByRole("button", { name: "Reset demo" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Reset demo" }).click();
+  await page.waitForFunction(() => document.querySelector(".approval b")?.textContent === "0");
+  await navigate("Board");
+  await openTicket("Open", staleTitle);
+  await history.getByText("No action events have been recorded.", { exact: true }).waitFor();
+});

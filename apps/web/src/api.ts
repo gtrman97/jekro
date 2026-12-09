@@ -1,10 +1,10 @@
 import {
-  DemoSessionSchema, ProjectOverviewSchema, TicketSummarySchema,
+  DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema, TicketSummarySchema,
 } from "@jekro/shared";
 import type { DemoSession, UpdateTicketStatus } from "@jekro/shared";
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
 }
@@ -16,9 +16,11 @@ async function json(path: string, options?: RequestInit): Promise<unknown> {
     const reason = body && typeof body === "object" && "error" in body && typeof body.error === "string"
       ? body.error
       : "The workspace could not be reached. Try again.";
+    const code = body && typeof body === "object" && "code" in body && typeof body.code === "string"
+      ? body.code : undefined;
     throw new ApiError(response.status, response.status >= 500 && response.status !== 503
       ? "The workspace could not be reached. Try again."
-      : reason);
+      : reason, code);
   }
   return response.json();
 }
@@ -47,13 +49,6 @@ export async function readProject(session: DemoSession, signal: AbortSignal) {
   }));
 }
 
-export async function readTicket(session: DemoSession, ticketId: string, signal: AbortSignal) {
-  return TicketSummarySchema.parse(await json(
-    `/projects/${session.projectId}/tickets/${encodeURIComponent(ticketId)}`,
-    { signal, headers: { Authorization: `Bearer ${session.token}` } },
-  ));
-}
-
 export function errorMessage(error: unknown) {
   return error instanceof ApiError ? error.message : "The workspace could not be reached. Try again.";
 }
@@ -67,4 +62,29 @@ export async function patchTicketStatus(session: DemoSession, ticketId: string, 
       body: JSON.stringify(update),
     },
   ));
+}
+
+export async function readAgentWorkflow(session: DemoSession, ticketId: string, signal: AbortSignal) {
+  const ticketPath = `/projects/${session.projectId}/tickets/${encodeURIComponent(ticketId)}`;
+  const options = { signal, headers: { Authorization: `Bearer ${session.token}` } };
+  const workflow = TicketAgentWorkflowSchema.parse(await json(`${ticketPath}/agent-workflow`, options));
+  // Read history after the workflow snapshot so confirmed transitions already appear in the timeline.
+  const history = RecentTicketHistorySchema.parse(await json(`${ticketPath}/history?recent=true`, options));
+  return { ...workflow, history };
+}
+
+function postWorkflow(session: DemoSession, path: string, body: object) {
+  return json(`/projects/${session.projectId}/${path}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function runDemoAgent(session: DemoSession, ticketId: string, expectedVersion: number) {
+  return postWorkflow(session, `tickets/${encodeURIComponent(ticketId)}/run-demo-agent`, { expectedVersion });
+}
+
+export function approveProposal(session: DemoSession, actionId: string, payloadHash: string) {
+  return postWorkflow(session, `actions/${encodeURIComponent(actionId)}/approve`, { payloadHash });
 }

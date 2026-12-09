@@ -232,3 +232,60 @@ h1, h2, h3, p { margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   .board-column.MuiPaper-root { transition: none; }
 }
+
+.workflow-panel {
+  margin-top: 1rem;
+  padding: clamp(1rem, 3vw, 1.5rem);
+}
+
+.workflow-proposal {
+  border: 1px solid var(--mui-palette-divider);
+  border-radius: 12px;
+  padding: 1rem;
+}
+
+.workflow-preview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .75rem;
+  margin: 0;
+}
+
+.workflow-preview div {
+  padding: .75rem;
+  background: var(--mui-palette-background-default);
+  border-radius: 8px;
+}
+
+.workflow-preview dt {
+  color: var(--mui-palette-text-secondary);
+  font-size: .875rem;
+}
+
+.workflow-preview dd {
+  margin: .25rem 0 0;
+  font-weight: 700;
+}
+
+.workflow-history {
+  list-style: none;
+  padding: 0;
+  margin: .5rem 0 0;
+}
+
+.workflow-history li {
+  padding: .625rem 0;
+}
+
+.board-approval {
+  display: block;
+  margin-top: .375rem;
+  color: var(--mui-palette-jekro-tileText);
+  font-size: .75rem;
+  font-weight: 700;
+}
+
+.workflow-proposal .proposal-awaiting {
+  background: var(--mui-palette-jekro-approvalSurface);
+  color: var(--mui-palette-jekro-tileText);
+}
