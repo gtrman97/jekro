@@ -1,7 +1,12 @@
-import AccountTreeOutlined from "@mui/icons-material/AccountTreeOutlined";
-
 export function Brand() {
   return <div className="brand">
-    <span className="brand-icon"><AccountTreeOutlined fontSize="small" /></span>Jekro
+    <img
+      className="brand-icon"
+      src={`${import.meta.env.BASE_URL}assets/jekro-mark.svg`}
+      alt=""
+      width={35}
+      height={35}
+    />
+    Jekro
   </div>;
 }
