@@ -5,6 +5,7 @@ import test from "node:test";
 import { DemoSessionSchema, ProjectOverviewSchema } from "@jekro/shared";
 import { decodeJwt, SignJWT } from "jose";
 import { Pool } from "pg";
+import { createWorkerLedger, runJob } from "../../worker/src/run-job.ts";
 import { createApp } from "../src/server.ts";
 
 test("isolated demo sessions, project overview and reset against PostgreSQL", async (t) => {
@@ -111,6 +112,14 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
   await request(403, `${secondPath}/tickets/${otherTicket.id}`, { token: first.token });
   await request(403, `${secondPath}/tickets/${otherTicket.id}/history`, { token: first.token });
 
+  const statusPath = `${firstPath}/tickets/${openTicket.id}/status`;
+  const patch = { method: "PATCH", token: first.token, body: {
+    status: "in_review", expectedVersion: openTicket.version,
+  } };
+  await request(403, `${secondPath}/tickets/${otherTicket.id}/status`, patch);
+  await request(403, `${normalPath}/tickets/${openTicket.id}/status`, patch);
+  await request(404, `${firstPath}/tickets/${otherTicket.id}/status`, patch);
+
   // Operators can provision the existing scoped agent credential outside the browser.
   const key = `jekro_${randomBytes(32).toString("base64url")}`;
   await pool.query("INSERT INTO agent_keys (key_hash, project_id, agent_id) VALUES ($1, $2, $3)",
@@ -123,18 +132,35 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
     method: "POST", token: key, body, key: "demo-integration",
   });
   assert.equal((await overview(first)).pendingApprovals, 1);
+  assert.equal(action.status, "proposed");
+  const readTicket = async () =>
+    (await request(200, `${firstPath}/tickets/${openTicket.id}`, { token: first.token })).data;
+  assert.deepEqual(await readTicket(), openTicket);
+  await request(403, statusPath, { ...patch, token: key });
+  const { data: updated } = await request(200, statusPath, patch);
+  assert.deepEqual(updated, { ...openTicket, status: "in_review", version: openTicket.version + 1 });
+  assert.deepEqual((await overview(first)).ticketCounts, { open: 2, in_progress: 2, in_review: 3, done: 1 });
   const approvalPath = `${firstPath}/actions/${action.id}/approve`;
   await request(403, approvalPath, {
     method: "POST", token: second.token, body: { payloadHash: action.payloadHash },
   });
   assert.equal((await overview(second)).pendingApprovals, 0);
+  const { data: stale } = await request(409, approvalPath, {
+    method: "POST", token: first.token, body: { payloadHash: action.payloadHash },
+  });
+  assert.equal(stale.code, "stale_proposal");
+  assert.equal((await pool.query("SELECT 1 FROM jobs WHERE action_id = $1", [action.id])).rowCount, 0);
+  assert.equal(await runJob(pool, createWorkerLedger(pool)), false);
+  assert.deepEqual(await readTicket(), updated);
 
   const { data: replacement } = await request(201, "/demo/reset", { ...post, token: first.token });
   assert.notEqual(replacement.projectId, first.projectId);
   await request(401, firstPath, { token: first.token });
+  await request(401, statusPath, patch);
   await request(401, "/demo/reset", { ...post, token: first.token });
   await request(401, `${firstPath}/tickets/${openTicket.id}`, { token: key });
   assert.equal((await overview(replacement)).pendingApprovals, 0);
+  assert.deepEqual((await overview(replacement)).ticketCounts, one.ticketCounts);
   assert.deepEqual(await overview(second), two);
   assert.equal((await pool.query("SELECT 1 FROM action_events WHERE action_id = $1", [action.id])).rowCount, 1);
   assert.equal((await pool.query("SELECT 1 FROM projects WHERE id = $1", [normal.id])).rowCount, 1);

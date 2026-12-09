@@ -186,3 +186,48 @@ h1, h2, h3, p { margin: 0; }
   .ticket-arrow { display: none !important; }
   .ticket-list a { grid-template-columns: minmax(0, 1fr) auto; }
 }
+
+.board-heading { margin-bottom: 8px; }
+.board-feedback {
+  min-height: 30px; display: flex; align-items: center; gap: 7px;
+  font-size: .82rem; color: var(--muted);
+}
+.board-scroll { overflow-x: auto; padding: 4px 4px 14px; margin-inline: -4px; }
+.board-scroll:focus-visible { outline-offset: -3px; }
+.board-grid { display: grid; grid-template-columns: repeat(4, minmax(224px, 1fr)); gap: 14px; }
+.board-column.MuiPaper-root {
+  min-height: 420px; display: flex; flex-direction: column; border-radius: 12px;
+  background: var(--mui-palette-jekro-rowHover); transition: background-color 120ms, border-color 120ms;
+}
+.board-column.MuiPaper-root[data-drop-target="true"] {
+  border-color: var(--accent); background: var(--status-bg); box-shadow: inset 0 0 0 1px var(--accent);
+}
+.board-column-heading {
+  display: flex; align-items: center; gap: 8px; padding: 12px 13px;
+  background: var(--status-bg); color: var(--status-text); border-radius: 11px 11px 0 0;
+}
+.board-column-heading h2 { font-size: .9rem; font-weight: 720; }
+.board-column-heading .MuiChip-root {
+  margin-left: auto; height: 22px; background: var(--surface); color: inherit; font-weight: 700;
+}
+.board-cards { display: grid; align-content: start; gap: 9px; flex: 1; padding: 10px; }
+.board-card.MuiPaper-root { padding: 7px 11px 12px; border-radius: 9px; overflow-wrap: anywhere; }
+.board-card[aria-busy="true"] { opacity: .65; }
+.board-card[data-dragging="true"] { opacity: .35; }
+.board-card-meta { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 3px; }
+.board-ticket-id { color: var(--muted); font: 600 .73rem ui-monospace, monospace; }
+.board-card-controls { display: flex; gap: 2px; }
+.board-card-controls .MuiIconButton-root { color: var(--muted); }
+.board-card-controls .MuiIconButton-root.Mui-disabled { color: var(--mui-palette-action-disabled); }
+.board-handle { touch-action: none; }
+.board-handle.MuiIconButton-root { cursor: grab; }
+.board-ticket-link { display: inline-block; text-decoration: none; font-size: .86rem; line-height: 1.4; font-weight: 650; }
+.board-ticket-link:hover { color: var(--accent); text-decoration: underline; }
+.board-empty { padding: 18px 8px; border: 1px dashed var(--border); border-radius: 8px; text-align: center; color: var(--muted); font-size: .82rem; }
+.board-overlay.MuiPaper-root { display: grid; gap: 7px; border: 1px solid var(--accent); padding: 12px; cursor: grabbing; }
+@media (pointer: coarse) {
+  .board-card-controls .MuiIconButton-root { min-width: 44px; min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-column.MuiPaper-root { transition: none; }
+}

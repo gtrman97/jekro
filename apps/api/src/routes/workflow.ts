@@ -3,12 +3,13 @@ import { DefaultLedgerService, LedgerConflict } from "@jekro/ledger";
 import type { JsonValue } from "@jekro/ledger";
 import {
   ApproveActionSchema, HistoryCursorSchema, ProposeStatusSchema, ResourceIdSchema,
-  SetStatusAction, SetTicketStatusPayloadSchema,
+  SetStatusAction, SetTicketStatusPayloadSchema, UpdateTicketStatusSchema,
 } from "@jekro/shared";
 import type { ProjectOverview } from "@jekro/shared";
 import type { Pool } from "pg";
 import { lockTicketVersionForApproval } from "../approval-target.ts";
-import { authenticate, canApprove, projectRole, recheckProposalAgent } from "../auth.ts";
+import { authenticate, canApprove, canUpdateTickets, projectRole, recheckProposalAgent } from "../auth.ts";
+import { updateTicketStatus } from "../ticket-status.ts";
 import type { Principal } from "../auth.ts";
 import { ApiError } from "../middleware/errors.ts";
 import { jsonBody } from "../middleware/json.ts";
@@ -21,7 +22,7 @@ export interface WorkflowConfig {
 
 declare module "express-serve-static-core" {
   interface Locals {
-    workflow: { projectId: string; principal: Principal; mayApprove: boolean };
+    workflow: { projectId: string; principal: Principal; mayApprove: boolean; mayUpdateTickets: boolean };
   }
 }
 
@@ -71,6 +72,7 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     const principal = await authenticate(request, pool, jwtSecret, demoEnabled);
     const projectId = resourceId(request.params.projectId);
     let mayApprove = false;
+    let mayUpdateTickets = false;
     if (principal.kind === "agent") {
       if (principal.projectId !== projectId || !principal.allowedActions.includes("set_status")) throw scopeDenied();
     } else {
@@ -78,17 +80,18 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
       const role = await projectRole(pool, projectId, principal.id);
       if (!role) throw scopeDenied();
       mayApprove = canApprove(role);
+      mayUpdateTickets = canUpdateTickets(role);
     }
-    response.locals.workflow = { projectId, principal, mayApprove };
+    response.locals.workflow = { projectId, principal, mayApprove, mayUpdateTickets };
     next();
   }, project);
 
   project.get("/", async (_request, response) => {
-    const { projectId, principal, mayApprove } = response.locals.workflow;
+    const { projectId, principal, mayApprove, mayUpdateTickets } = response.locals.workflow;
     if (principal.kind !== "person") throw scopeDenied();
 
     // One statement gives the dashboard a consistent snapshot of counts and rows.
-    const { rows: [workspace] } = await pool.query<Omit<ProjectOverview, "mayApprove">>(
+    const { rows: [workspace] } = await pool.query<Omit<ProjectOverview, "mayApprove" | "mayUpdateTickets">>(
       `SELECT p.id, p.name,
          (SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.title, t.id), '[]') FROM (
            SELECT id, title, status, version FROM tickets WHERE project_id = p.id
@@ -107,7 +110,7 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
       [projectId],
     );
     if (!workspace) throw new ApiError(404, "Project not found");
-    response.json({ ...workspace, mayApprove });
+    response.json({ ...workspace, mayApprove, mayUpdateTickets });
   });
 
   project.get("/tickets/:ticketId", async (request, response) => {
@@ -117,6 +120,16 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
       [projectId, resourceId(request.params.ticketId)],
     );
     if (!ticket) throw new ApiError(404, "Ticket not found");
+    response.json(ticket);
+  });
+
+  project.patch("/tickets/:ticketId/status", ...jsonBody, async (request, response) => {
+    const { projectId, principal, mayUpdateTickets } = response.locals.workflow;
+    if (principal.kind !== "person" || !mayUpdateTickets) throw scopeDenied();
+    const ticketId = resourceId(request.params.ticketId);
+    const update = UpdateTicketStatusSchema.safeParse(request.body);
+    if (!update.success) throw new ApiError(400, "Invalid ticket status update");
+    const ticket = await updateTicketStatus(pool, projectId, ticketId, principal, update.data);
     response.json(ticket);
   });
 
