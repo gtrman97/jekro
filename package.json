@@ -15,7 +15,7 @@
   "scripts": {
     "typecheck": "npm run build -w @jekro/shared && npm run build -w @jekro/ledger && tsc -p apps/api/tsconfig.json && tsc -p apps/web/tsconfig.json && tsc -p apps/worker/tsconfig.json",
     "lint": "eslint \"apps/**/*.{ts,tsx}\" \"packages/**/*.{ts,tsx}\"",
-    "test": "npm test -w @jekro/shared && npm test -w @jekro/ledger && npm test -w @jekro/api",
+    "test": "npm test -w @jekro/shared && npm test -w @jekro/ledger && npm test -w @jekro/api && npm test -w @jekro/web",
     "test:integration": "npm run build -w @jekro/shared && npm run build -w @jekro/ledger && node --test --test-concurrency=1 apps/api/integration/*.test.mjs packages/ledger/integration/*.test.mjs apps/worker/integration/*.test.mjs"
   },
   "keywords": [],

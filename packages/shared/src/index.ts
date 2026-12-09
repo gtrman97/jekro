@@ -36,3 +36,33 @@ export const ResourceIdSchema = z.uuid().transform((id) => id.toLowerCase());
 export const HistoryCursorSchema = z.string().refine((cursor) =>
   /^(0|[1-9][0-9]{0,18})$/.test(cursor) && BigInt(cursor) <= 9_223_372_036_854_775_807n,
 );
+
+export const DemoSessionSchema = z.object({
+  token: z.string().min(1),
+  projectId: ResourceIdSchema,
+  expiresAt: z.iso.datetime(),
+});
+export type DemoSession = z.infer<typeof DemoSessionSchema>;
+
+export const TicketSummarySchema = z.object({
+  id: ResourceIdSchema,
+  title: z.string(),
+  status: TicketStatusSchema,
+  version: z.number().int().positive(),
+});
+export type TicketSummary = z.infer<typeof TicketSummarySchema>;
+
+export const ProjectOverviewSchema = z.object({
+  id: ResourceIdSchema,
+  name: z.string(),
+  tickets: z.array(TicketSummarySchema),
+  ticketCounts: z.partialRecord(TicketStatusSchema, z.number().int().nonnegative()),
+  agents: z.array(z.object({
+    id: ResourceIdSchema,
+    name: z.string(),
+    allowedActions: z.array(z.string()),
+  })),
+  pendingApprovals: z.number().int().nonnegative(),
+  mayApprove: z.boolean(),
+});
+export type ProjectOverview = z.infer<typeof ProjectOverviewSchema>;
