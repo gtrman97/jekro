@@ -14,6 +14,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, NavLink, Navigate, Route, Routes, useParams } from "react-router";
 import type { DemoSession, ProjectOverview, TicketStatus } from "@jekro/shared";
 import { ApiError, errorMessage, readProject, readTicket } from "./api.ts";
+import { AppearanceToggle } from "./AppearanceToggle.tsx";
 import { Brand } from "./Brand.tsx";
 import { statusLabels, totalTickets } from "./dashboard-data.ts";
 
@@ -52,9 +53,12 @@ export function Workspace({ session, onExpired, onReset, resetPending, resetErro
           <FolderOpenOutlined fontSize="small" />
           <span>{project.data?.name ?? "Demo workspace"}</span>
         </div>
-        <Button size="small" startIcon={<RefreshRounded />} onClick={() => setConfirmReset(true)} disabled={resetPending}>
-          {resetPending ? "Resetting…" : "Reset demo"}
-        </Button>
+        <div className="topbar-actions">
+          <AppearanceToggle />
+          <Button size="small" startIcon={<RefreshRounded />} onClick={() => setConfirmReset(true)} disabled={resetPending}>
+            {resetPending ? "Resetting…" : "Reset demo"}
+          </Button>
+        </div>
       </header>
       <main id="workspace-main" className="workspace-main" tabIndex={-1}>
         {resetError && <Alert severity="error">{errorMessage(resetError)}</Alert>}

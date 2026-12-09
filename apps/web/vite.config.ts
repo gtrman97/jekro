@@ -1,5 +1,10 @@
+import InitColorSchemeScript from "@mui/material/InitColorSchemeScript";
 import react from "@vitejs/plugin-react";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { defineConfig } from "vite";
+import { appearanceInitProps, colorSchemeSelector } from "./src/appearance.ts";
+import { colorSchemes } from "./src/theme.ts";
 
 const proxy = {
   "/api": {
@@ -9,7 +14,31 @@ const proxy = {
 };
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: "jekro-appearance",
+      transformIndexHtml(html) {
+        // Resolve the saved scheme before React mounts.
+        const init = renderToStaticMarkup(createElement(InitColorSchemeScript, appearanceInitProps));
+        const light = colorSchemes.light.palette.background.default;
+        const dark = colorSchemes.dark.palette.background.default;
+        const darkSelector = colorSchemeSelector.replace("%s", "dark");
+        const lightSelector = colorSchemeSelector.replace("%s", "light");
+        return html.replace("</head>", `${init}<style>
+          html {
+            --jekro-startup-background: ${light};
+            color-scheme: light;
+            background: var(--jekro-startup-background);
+          }
+          html${darkSelector} { --jekro-startup-background: ${dark}; color-scheme: dark; }
+          @media (prefers-color-scheme: dark) {
+            html:not(${lightSelector}) { --jekro-startup-background: ${dark}; color-scheme: dark; }
+          }
+        </style></head>`);
+      },
+    },
+  ],
   server: { proxy },
   preview: { proxy },
 });

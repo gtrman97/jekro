@@ -108,3 +108,32 @@ runner for session persistence and status summaries.
 Run `npm run typecheck`, `npm run lint`, `npm test`,
 `npm run test:integration`, and `npm run build -w @jekro/web`. See the
 [README](../README.md#database-verification) for disposable database setup.
+
+## Appearance
+
+The sun/moon control is available on the welcome screen and in the
+workspace toolbar. It starts in system mode and follows OS appearance changes
+until a visitor picks light or dark. The explicit choice is saved under
+`jekro-appearance` in local storage, separate from the demo session. Clearing
+that key and reloading restores system mode. If storage is blocked, the
+control still works for the current page.
+
+[theme.ts](../apps/web/src/theme.ts) defines the Material UI color schemes.
+The foundational colors are deep navy `#102A43`, ocean blue `#2859A5`,
+bright blue `#2476B5`, ocean teal `#098E9E`, brand teal `#0DB5A4`, ice blue
+`#EAF4FA`, midnight `#101827`, and slate `#1E293B`. Each scheme pairs
+surface, text, border, focus, and status colors for its background. The
+project header uses the shared blue-to-teal gradient with a navy tint for
+white text contrast.
+
+Use Material UI palette roles for controls, alerts, dialogs, and loading
+indicators. For custom CSS, consume the same generated variables
+(`--mui-palette-background-paper`, `--mui-palette-text-secondary`, and
+`--mui-palette-divider`, for example). Use the `jekro` palette for navigation,
+ticket status, agent and approval surfaces, and branded accents. Pair ticket
+status colors with their text labels and use the shared focus ring for
+keyboard interactions.
+
+Vite injects Material UI's appearance initializer into the HTML so the
+stored mode can apply before React starts. The initial page background also
+follows the system when storage is unavailable.
