@@ -3,8 +3,10 @@ An AI-native issue tracker where people and AI agents work tickets side by side,
 
 ## API development
 
-Build the shared schemas with `npm run build -w @jekro/shared`, then start
-the Express API with `npm start -w @jekro/api`. It listens on
+Build the workspace dependencies with `npm run typecheck`, then start
+the Express API with `npm start -w @jekro/api`. Set `DATABASE_URL` and
+`JEKRO_JWT_SECRET` as described in the
+[authenticated workflow guide](docs/authenticated-workflow.md). It listens on
 `127.0.0.1:3000`. `GET /health` reports process liveness, and
 `HEAD /health` reports the same status with an empty response body. Express
 matches routes by pathname regardless of query parameters, path case, or a
@@ -76,8 +78,8 @@ before the handler runs. Human
 and policy callers use `approveAction` with the hash they reviewed. The audit
 event records the person ID or the policy rule ID and version. Action
 handlers execute PostgreSQL effects on the transaction client supplied by
-the ledger and return the result of those writes. The Express action routes
-and agent management are pending in the tracker application.
+the ledger and return the result of those writes. The authenticated Express
+action routes cover the `set_status` workflow. Agent management is pending.
 
 Migration 0005 leaves the staleness rule unknown for historical rows. Their
 history is preserved, and outstanding work with an unknown rule requires a

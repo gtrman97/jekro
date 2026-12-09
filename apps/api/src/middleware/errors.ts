@@ -1,3 +1,4 @@
+import { LedgerConflict, LedgerNotFound } from "@jekro/ledger";
 import type { ErrorRequestHandler, RequestHandler } from "express";
 
 export class ApiError extends Error {
@@ -23,6 +24,16 @@ export const handleError: ErrorRequestHandler = (
 
   if (error instanceof ApiError) {
     response.status(error.status).json({ error: error.message });
+    return;
+  }
+
+  if (error instanceof LedgerConflict) {
+    response.status(error.status).json({ error: error.message, code: error.code });
+    return;
+  }
+
+  if (error instanceof LedgerNotFound) {
+    response.status(404).json({ error: error.message });
     return;
   }
 

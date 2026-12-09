@@ -2,12 +2,11 @@ import {
   claimNextJob, deadLetterExhaustedJobs, DefaultLedgerService, retryJob,
 } from "@jekro/ledger";
 import type { ActionDefinition } from "@jekro/ledger";
-import { SetTicketStatusPayloadSchema } from "@jekro/shared";
+import { SetStatusAction, SetTicketStatusPayloadSchema } from "@jekro/shared";
 import type { Pool } from "pg";
 
 export const setStatus: ActionDefinition = {
-  staleness: "strict",
-  effectClass: "reversible",
+  ...SetStatusAction,
   validatePayload: (payload) => SetTicketStatusPayloadSchema.safeParse(payload).success,
   async execute(client, { projectId, targetId, payload }) {
     const { status } = SetTicketStatusPayloadSchema.parse(payload);

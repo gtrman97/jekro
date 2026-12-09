@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import test from "node:test";
+import { SignJWT } from "jose";
+import { Pool } from "pg";
+import { createApp } from "../src/server.ts";
+import { createWorkerLedger, runJob } from "../../worker/src/run-job.ts";
+
+test("authenticated project workflow through the ledger and real worker", async (t) => {
+  const url = new URL(process.env.TEST_DATABASE_URL);
+  assert.ok(["localhost", "127.0.0.1"].includes(url.hostname));
+  assert.equal(url.pathname, "/jekro_test");
+  const pool = new Pool({ connectionString: url.href });
+  const jwtSecret = randomBytes(32);
+  const server = createApp({ pool, jwtSecret }).listen(0, "127.0.0.1");
+  t.after(async () => {
+    await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    try {
+      await pool.query("TRUNCATE action_events, jobs, actions, agents, tickets, projects CASCADE");
+    } finally {
+      await pool.end();
+    }
+  });
+  await once(server, "listening");
+
+  async function fixture(name) {
+    const { rows: [ids] } = await pool.query(`
+      WITH p AS (INSERT INTO projects (name) VALUES ($1) RETURNING id),
+      a AS (
+        INSERT INTO agents (project_id, name, allowed_action_types)
+        SELECT id, 'Scripted agent', ARRAY['set_status'] FROM p RETURNING id
+      ), t AS (INSERT INTO tickets (project_id, title) SELECT id, 'Seeded ticket' FROM p RETURNING id)
+      SELECT p.id AS "projectId", a.id AS "agentId", t.id AS "ticketId" FROM p, a, t
+    `, [name]);
+    const key = `jekro_${randomBytes(32).toString("base64url")}`;
+    await pool.query("INSERT INTO agent_keys (key_hash, project_id, agent_id) VALUES ($1, $2, $3)", [
+      createHash("sha256").update(key).digest("hex"), ids.projectId, ids.agentId,
+    ]);
+    return { ...ids, key, path: `/projects/${ids.projectId}` };
+  }
+
+  async function token(id, { expiry = "10m", secret = jwtSecret, audience = "jekro-api" } = {}) {
+    return new SignJWT({ role: "admin" })
+      .setProtectedHeader({ alg: "HS256" }).setSubject(id).setIssuer("jekro")
+      .setAudience(audience).setExpirationTime(expiry).sign(secret);
+  }
+  async function member(projectId, role) {
+    const id = randomUUID();
+    await pool.query("INSERT INTO project_memberships VALUES ($1, $2, $3)", [projectId, id, role]);
+    return { id, jwt: await token(id) };
+  }
+
+  async function request(status, path, { credential, body, method = "GET", key } = {}) {
+    const headers = {};
+    if (credential) headers.Authorization = `Bearer ${credential}`;
+    if (key) headers["Idempotency-Key"] = key;
+    if (body) headers["Content-Type"] = "application/json";
+    const response = await fetch(`http://127.0.0.1:${server.address().port}${path}`, {
+      method, headers, body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await response.json();
+    assert.equal(response.status, status, `${method} ${path}: ${JSON.stringify(data)}`);
+    return data;
+  }
+
+  const local = await fixture("Local");
+  const other = await fixture("Other");
+  const manager = await member(local.projectId, "manager");
+  const developer = await member(local.projectId, "developer");
+  const outsider = await member(other.projectId, "admin");
+  const proposal = {
+    actionType: "set_status", ticketId: local.ticketId, baseVersion: 1, payload: { status: "in_progress" },
+  };
+  const propose = (status, { credential = local.key, body = proposal, key = "triage-1", path = local.path } = {}) =>
+    request(status, `${path}/actions`, { method: "POST", credential, body, key });
+
+  await t.test("authenticates credentials and checks proposal permissions", async () => {
+    await propose(401, { credential: null });
+    for (const badToken of [
+      await token(manager.id, { secret: randomBytes(32) }),
+      await token(manager.id, { expiry: 1 }),
+      await token(manager.id, { audience: "other-service" }),
+    ]) {
+      await request(401, `${local.path}/tickets/${local.ticketId}`, { credential: badToken });
+    }
+    await propose(401, { credential: `jekro_${randomBytes(32).toString("base64url")}` });
+    await propose(403, { credential: manager.jwt });
+    await propose(403, { credential: other.key });
+    await propose(404, { body: { ...proposal, ticketId: other.ticketId } });
+    await propose(400, { body: { ...proposal, agentId: other.agentId } });
+    await propose(400, { body: { ...proposal, payload: { ...proposal.payload, projectId: other.projectId } } });
+    await pool.query("UPDATE agents SET allowed_action_types = '{}' WHERE id = $1", [local.agentId]);
+    await propose(403);
+    await pool.query("UPDATE agents SET allowed_action_types = ARRAY['set_status'] WHERE id = $1", [local.agentId]);
+    assert.equal((await pool.query("SELECT 1 FROM actions")).rowCount, 0);
+  });
+
+  const [created, retry] = await Promise.all([propose(200), propose(200)]);
+  assert.deepEqual(retry, created);
+  assert.equal(created.status, "proposed");
+  assert.match(created.payloadHash, /^[0-9a-f]{64}$/);
+  const actionPath = `${local.path}/actions/${created.id}`;
+  const ticketPath = `${local.path}/tickets/${local.ticketId}`;
+  const historyPath = `${ticketPath}/history`;
+  const approve = (status, credential, body, path = actionPath) =>
+    request(status, `${path}/approve`, { method: "POST", credential, body });
+  const approval = { payloadHash: created.payloadHash };
+
+  await t.test("isolates every workflow route by project for people and agents", async () => {
+    const routes = [
+      ["POST", `${local.path}/actions`, proposal],
+      ["GET", actionPath],
+      ["POST", `${actionPath}/approve`, approval],
+      ["GET", ticketPath],
+      ["GET", historyPath],
+    ];
+    for (const [method, path, body] of routes) {
+      await request(401, path, { method, body, key: "unauthenticated" });
+      for (const credential of [outsider.jwt, other.key]) {
+        await request(403, path, { method, body, credential, key: "cross-project" });
+      }
+    }
+    // A caller authorized for the URL project still cannot reuse IDs from another project.
+    const wrongAction = `${other.path}/actions/${created.id}`;
+    const wrongTicket = `${other.path}/tickets/${local.ticketId}`;
+    for (const credential of [outsider.jwt, other.key]) {
+      for (const path of [wrongAction, wrongTicket, `${wrongTicket}/history`]) {
+        await request(404, path, { credential });
+      }
+    }
+    await approve(404, outsider.jwt, approval, wrongAction);
+    await propose(404, { credential: other.key, path: other.path });
+  });
+
+  const read = (status, path) => request(status, path, { credential: developer.jwt });
+  const worker = createWorkerLedger(pool);
+  await t.test("leaves the ticket unchanged and binds human approval to the exact preview", async () => {
+    const detail = await read(200, actionPath);
+    assert.equal(detail.proposerId, local.agentId);
+    assert.equal(detail.baseVersion, 1);
+    assert.deepEqual(detail.payload, proposal.payload);
+    assert.deepEqual(detail.preview, { status: { from: "open", to: "in_progress" } });
+    assert.equal(detail.payloadHash, created.payloadHash);
+    assert.equal((await read(200, ticketPath)).status, "open");
+    await approve(403, local.key, approval);
+    await approve(403, developer.jwt, approval);
+    await approve(400, manager.jwt, { ...approval, actorId: outsider.id });
+    const rejected = await approve(409, manager.jwt, { payloadHash: "0".repeat(64) });
+    assert.equal(rejected.code, "proposal_changed");
+    assert.equal((await read(200, actionPath)).status, "proposed");
+    assert.equal(await runJob(pool, worker), false);
+    assert.equal((await pool.query("SELECT 1 FROM jobs")).rowCount, 0);
+  });
+
+  const stale = await propose(200, { key: "stale", body: { ...proposal, payload: { status: "in_review" } } });
+  await t.test("enqueues once, applies once, and exposes the audit history", async () => {
+    const approved = await approve(200, manager.jwt, approval);
+    assert.equal(approved.status, "approved");
+    assert.equal((await approve(409, manager.jwt, approval)).code, "not_pending");
+    const jobs = await pool.query("SELECT status FROM jobs WHERE action_id = $1", [created.id]);
+    assert.deepEqual(jobs.rows, [{ status: "pending" }]);
+    assert.equal((await read(200, ticketPath)).status, "open");
+
+    assert.equal(await runJob(pool, worker), true);
+    const applied = await read(200, ticketPath);
+    assert.equal(applied.status, "in_progress");
+    assert.equal(applied.version, 2);
+    assert.equal((await propose(200)).id, created.id);
+    assert.equal((await propose(409, { body: { ...proposal, payload: { status: "open" } } })).code, "idempotency_conflict");
+    assert.equal(await runJob(pool, worker), false);
+    assert.deepEqual(await read(200, ticketPath), applied);
+    const detail = await read(200, actionPath);
+    assert.equal(detail.status, "succeeded");
+    assert.deepEqual(detail.result, { status: "in_progress" });
+
+    const { events, nextCursor } = await read(200, historyPath);
+    const history = events.filter(({ actionId }) => actionId === created.id);
+    assert.deepEqual(history.map(({ eventType, actorType, actorId }) => [eventType, actorType, actorId]), [
+      ["action_proposed", "agent", local.agentId],
+      ["action_approved", "person", manager.id],
+      ["action_executing", "system", null],
+      ["action_succeeded", "system", null],
+    ]);
+    assert.equal(history[1].details.approved_payload_hash, created.payloadHash);
+    assert.deepEqual(history[3].result, detail.result);
+    assert.equal(nextCursor, null);
+    assert.deepEqual((await read(200, `${historyPath}?after=${events.at(-1).id}`)).events, []);
+    await read(400, `${historyPath}?after=invalid`);
+  });
+
+  await t.test("preserves stale and expired approval denials and live permissions", async () => {
+    const staleApproval = await approve(409, manager.jwt, { payloadHash: stale.payloadHash },
+      `${local.path}/actions/${stale.id}`);
+    assert.equal(staleApproval.code, "stale_proposal");
+    const expired = await propose(200, { key: "expiry", body: { ...proposal, baseVersion: 2 } });
+    const expiredPath = `${local.path}/actions/${expired.id}`;
+    const expiredHash = { payloadHash: expired.payloadHash };
+    await pool.query("UPDATE project_memberships SET role = 'developer' WHERE project_id = $1 AND user_id = $2",
+      [local.projectId, manager.id]);
+    await approve(403, manager.jwt, expiredHash, expiredPath);
+    const admin = await member(local.projectId, "admin");
+    await pool.query("UPDATE agents SET allowed_action_types = '{}' WHERE id = $1", [local.agentId]);
+    await approve(403, admin.jwt, expiredHash, expiredPath);
+    await pool.query("UPDATE agents SET allowed_action_types = ARRAY['set_status'] WHERE id = $1", [local.agentId]);
+    await pool.query("UPDATE actions SET expires_at = clock_timestamp() - interval '1 second' WHERE id = $1", [expired.id]);
+    assert.equal((await approve(409, admin.jwt, expiredHash, expiredPath)).code, "proposal_expired");
+    assert.equal((await read(200, expiredPath)).status, "expired");
+    assert.equal(await runJob(pool, worker), false);
+    await pool.query("UPDATE agent_keys SET revoked_at = clock_timestamp() WHERE agent_id = $1", [local.agentId]);
+    await propose(401);
+  });
+});

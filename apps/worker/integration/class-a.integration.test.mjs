@@ -27,8 +27,8 @@ test("Class A worker on PostgreSQL", async (t) => {
   });
 
   const ledger = createWorkerLedger(pool);
-  // Approval routes are still pending. Drive the actual ledger approval
-  // transaction through a test authorizer, with the production executor.
+  // Drive the ledger directly to exercise worker-specific failures with the
+  // production executor.
   const proposerFor = (definition) => new DefaultLedgerService(
     pool,
     { async authorizeApproval() {} },
