@@ -84,7 +84,10 @@ public exposure. The ingress configuration and rate limits depend on the
 hosting environment. This configuration assumes a single Docker host and
 does not provide database failover.
 
-The public repository is eligible for GitHub dependency review when its
-dependency graph is enabled. CI also runs npm audits independently of
-dependency review. The audits fail at high severity for all dependencies
-and at moderate severity for production dependencies.
+GitHub reported that dependency review is unavailable with the repository's
+current settings. Once the maintainer enables the dependency graph and
+confirms availability, set the Actions repository variable
+`JEKRO_DEPENDENCY_REVIEW=true` to enable the pull request dependency review
+job. CI always runs npm audits independently of that job. The audits fail at
+high severity for all dependencies and at moderate severity for production
+dependencies.
