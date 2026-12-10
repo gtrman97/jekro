@@ -1,39 +1,29 @@
 # Browser demo
 
-Use Node 24 and a disposable PostgreSQL database. Run these commands from the
-repository root:
+Use Node 24 and Docker Compose v2. From the repository root:
 
 ```bash
 npm ci
-npm run typecheck
-docker compose up -d --wait
-export DATABASE_URL=postgresql://jekro:jekro_dev_password@127.0.0.1:5435/jekro
-export JEKRO_JWT_SECRET="$(openssl rand -hex 32)"
-export JEKRO_DEMO_ENABLED=true
-node apps/api/scripts/migrate.mjs
-npm start -w @jekro/api
+npm run dev
 ```
 
-Run the setup, environment exports, migration, and API start in the same
-terminal. In a second terminal, from the repository root, run the worker
-with the same database URL. The worker does not require the demo flag or JWT
-secret.
+Open `http://127.0.0.1:5173` and select **Try Demo**. Startup waits for PostgreSQL,
+builds the shared packages, runs migrations, and starts the API, worker and Vite.
+Ctrl+C stops the application processes. PostgreSQL stays running. Run
+`docker compose stop postgres` to stop it and preserve its volume.
 
-```bash
-export DATABASE_URL=postgresql://jekro:jekro_dev_password@127.0.0.1:5435/jekro
-npm start -w @jekro/worker
-```
+Set `DATABASE_URL` to use an existing development database and skip Docker.
+`PORT` and `JEKRO_WEB_PORT` override the default ports. The supervisor saves a
+local JWT secret in the ignored `.env.dev-secret` file unless
+`JEKRO_JWT_SECRET` is set. Set `JEKRO_DEMO_ENABLED=false` to disable demo sessions.
 
-In a third terminal, from the repository root, start Vite on IPv4. It proxies
-the API through the browser origin and needs no credentials.
-
-```bash
-npm run dev -w @jekro/web -- --host 127.0.0.1
-```
-
-Open `http://127.0.0.1:5173` and select **Try Demo**. Stop the frontend, worker,
-and API with Ctrl+C in their terminals, then run `docker compose down` to
-stop PostgreSQL while preserving its data.
+For individual starts, first build with `npm run typecheck` and apply
+`node apps/api/scripts/migrate.mjs` with the intended `DATABASE_URL`. Use
+`npm start -w @jekro/api`, `npm start -w @jekro/worker`, and
+`npm run dev -w @jekro/web -- --host 127.0.0.1` in separate terminals.
+Set the JWT secret and demo flag in the API terminal. The worker needs the
+database URL. If the API port differs from 3000, set `JEKRO_API_TARGET` in
+the Vite terminal.
 
 ## Governed status change
 

@@ -54,5 +54,6 @@ export const handleError: ErrorRequestHandler = (
     }
   }
 
+  console.error(JSON.stringify({ event: "api_request_failed", request_id: response.get("X-Request-Id") }));
   response.status(500).json({ error: "Internal server error" });
 };

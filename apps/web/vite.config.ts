@@ -8,7 +8,7 @@ import { colorSchemes } from "./src/theme.ts";
 
 const proxy = {
   "/api": {
-    target: "http://127.0.0.1:3000",
+    target: process.env.JEKRO_API_TARGET ?? "http://127.0.0.1:3000",
     rewrite: (path: string) => path.replace(/^\/api(?=\/)/, ""),
   },
 };
