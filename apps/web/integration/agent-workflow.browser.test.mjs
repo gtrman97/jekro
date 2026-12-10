@@ -135,7 +135,7 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   assert.equal(await page.locator(".approval b").textContent(), "0");
   await screenshot("07-overview-stale-dark-mobile");
   await page.setViewportSize({ width: 1440, height: 920 });
-  await page.getByRole("button", { name: "Light mode" }).click();
+  await page.getByRole("button", { name: "Dark mode", pressed: true }).click();
   await screenshot("08-overview-stale-light");
 
   // Simulate another tab committing an edit after the approval screen's last read.
