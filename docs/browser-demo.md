@@ -43,8 +43,8 @@ the Vite terminal.
 2. Open **Board** and drag the ticket to **In Review**, or use its move menu.
 3. Open the ticket again. The proposal shows **Stale**, approval is disabled, and
    the ticket remains In Review. The board removes the actionable badge.
-4. Overview still counts this unexpired `proposed` ledger record. The badge
-   also checks the ticket version. The API independently rejects stale approval
+4. Overview excludes this stale proposal, and the ledger retains it.
+   The API independently rejects stale approval
    with `stale_proposal`, and no approval event or job is written for the rejection.
 
 Use **Reset demo** and confirm to revoke the current session and open a clean
@@ -118,23 +118,27 @@ before reset commits.
 Reset requires the current demo reviewer token. It revokes that workspace and
 provisions its replacement atomically. Failed resets leave the old session
 usable until its original expiration. There is no arbitrary target project
-argument. Expired demo projects without actions or agent keys are reclaimed
-during subsequent provisioning. Projects with action records or operator keys
-are retained to preserve the ledger and operator fixtures. Non-demo projects
-never enter this cleanup path. For a full local reset, use a fresh disposable
-database and apply migrations. The application has no database-wide reset.
+argument. Provisioning reclaims up to 50 expired or revoked workspaces at a
+time after the cleanup grace period. A workspace must be at least one minute
+old and have no actions or operator keys. Cleanup skips locked rows and
+rechecks eligibility before deletion. Jobs always reference actions, so a
+workspace with any execution job retains its entire ledger. Ordinary projects
+are outside the demo registry and never enter this cleanup path.
 
-A database advisory lock serializes provisioning and resets. The combined rate
-limit is 20 new workspaces per rolling minute across API processes. At most
-200 demo workspaces may be retained. Both limits are shared among visitors,
-and sustained anonymous traffic can temporarily exhaust them. Put a public
-deployment behind an ingress rate limiter and monitor capacity. Use a
-dedicated demo database and plan its lifecycle before repeatedly provisioning
-operator keys or creating ledger history. Interactive workspaces with proposals
-count toward the 200-workspace cap even after reset or expiry. Repeated human
-changes back to Open can create additional ticket versions and proposal records
-within one session. Per-workspace execution capacity and a retention policy
-for public deployments remain follow-ups.
+| Setting | Default |
+| --- | --- |
+| `JEKRO_DEMO_ACTIVE_LIMIT` | 100 active sessions |
+| `JEKRO_DEMO_RETAINED_LIMIT` | 1,000 total workspaces |
+| `JEKRO_DEMO_REQUESTS_PER_MINUTE` | 20 successful creations and resets |
+| `JEKRO_DEMO_LIFETIME_MINUTES` | 60 minutes |
+| `JEKRO_DEMO_CLEANUP_GRACE_MINUTES` | 5 minutes |
+
+Provisioning and reset share a PostgreSQL advisory lock across API replicas.
+Reset can replace an existing session at the active cap, subject to the total
+storage cap and rate limit. The append-only ledger retains workspaces with
+actions indefinitely. Expiration and reset free active capacity, while the
+retained storage cap can eventually block new sessions. A reviewed archival
+or retention policy is needed for sustained public operation.
 
 ## HTTP contracts
 

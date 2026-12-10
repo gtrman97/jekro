@@ -106,8 +106,10 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
            SELECT id, name, allowed_action_types AS "allowedActions" FROM agents
            WHERE project_id = p.id AND is_active ORDER BY name, id LIMIT 100
          ) a) AS agents,
-         (SELECT count(*)::int FROM actions WHERE project_id = p.id
-           AND state = 'proposed' AND expires_at > statement_timestamp()) AS "pendingApprovals",
+         (SELECT count(*)::int FROM actions a
+           JOIN tickets t ON (t.project_id, t.id) = (a.project_id, a.ticket_id)
+           WHERE a.project_id = p.id AND a.state = 'proposed'
+             AND a.expires_at > statement_timestamp() AND a.base_version = t.version) AS "pendingApprovals",
          (SELECT coalesce(jsonb_agg(t.id ORDER BY t.id), '[]') FROM visible_tickets t WHERE EXISTS (
            SELECT FROM actions WHERE project_id = p.id AND ticket_id = t.id
              AND state = 'proposed' AND expires_at > statement_timestamp() AND base_version = t.version
