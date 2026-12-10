@@ -1,4 +1,4 @@
-FROM node:24-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /app
 COPY . .
 RUN --mount=type=secret,id=npm_ca,target=/run/secrets/npm_ca \
@@ -12,7 +12,7 @@ RUN --mount=type=secret,id=npm_ca,target=/run/secrets/npm_ca \
     && npm ci --prefix /runtime --omit=dev --workspace @jekro/api --workspace @jekro/worker \
     && rm -rf node_modules apps/*/node_modules packages/*/node_modules /root/.npm
 
-FROM node:24-alpine AS runtime
+FROM node:25-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /runtime/ ./
