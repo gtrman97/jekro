@@ -42,6 +42,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Audit dependencies
+        run: |
+          npm audit --audit-level=high
+          npm audit --omit=dev --audit-level=moderate
+
       - name: Check TypeScript
         run: npm run typecheck
 
@@ -56,7 +61,9 @@ jobs:
           DATABASE_URL="$TEST_DATABASE_URL" node apps/api/scripts/migrate.mjs
 
       - name: Run test suites
-        run: npm test
+        run: |
+          npm test
+          npm run test:dev
 
       - name: Run PostgreSQL integration tests
         run: npm run test:integration
@@ -64,11 +71,57 @@ jobs:
       - name: Build browser application
         run: npm run build -w @jekro/web
 
-      - name: Install Chromium for browser checks
-        run: npm exec -w @jekro/web -- playwright-core install --with-deps chromium
+  browsers:
+    name: Browser workflow (${{ matrix.engine }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox, webkit]
+
+    env:
+      DATABASE_URL: postgresql://jekro:jekro_ci@127.0.0.1:5432/jekro
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: jekro
+          POSTGRES_PASSWORD: jekro_ci
+          POSTGRES_DB: jekro
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U jekro -d jekro"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared packages and migrate
+        run: |
+          npm run build -w @jekro/shared
+          npm run build -w @jekro/ledger
+          node apps/api/scripts/migrate.mjs
+
+      - name: Install browser for checks
+        run: npm exec -w @jekro/web -- playwright-core install --with-deps ${{ matrix.engine }}
 
       - name: Run browser checks with a real worker
         env:
+          JEKRO_BROWSER_ENGINE: ${{ matrix.engine }}
           JEKRO_DEMO_ENABLED: "true"
         run: |
           export JEKRO_JWT_SECRET="$(openssl rand -hex 32)"
@@ -77,5 +130,25 @@ jobs:
           npm run dev -w @jekro/web -- --host 127.0.0.1 > /tmp/jekro-vite.log 2>&1 &
           web_pid=$!
           trap 'kill "$api_pid" "$web_pid" 2>/dev/null || true' EXIT
-          curl --fail --silent --show-error --retry 20 --retry-max-time 30 --retry-connrefused http://127.0.0.1:5173/api/health
+          curl --fail --silent --show-error --retry 20 --retry-max-time 30 --retry-connrefused http://127.0.0.1:5173/api/readyz
           JEKRO_BROWSER_WORKER_DATABASE_URL="$DATABASE_URL" npm run test:browser -w @jekro/web
+
+  production:
+    name: Production Compose smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+      - name: Build and exercise production services
+        env:
+          JEKRO_DEMO_ENABLED: "true"
+        run: |
+          export JEKRO_DB_PASSWORD="$(openssl rand -hex 32)"
+          export JEKRO_JWT_SECRET="$(openssl rand -hex 32)"
+          compose=(docker compose -p jekro-ci -f compose.production.yaml)
+          trap '"${compose[@]}" down' EXIT
+          "${compose[@]}" config --quiet
+          "${compose[@]}" up --build -d --wait --wait-timeout 120
+          node deploy/smoke.mjs -p jekro-ci -f compose.production.yaml

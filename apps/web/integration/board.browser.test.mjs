@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chromium } from "playwright-core";
+import { launchBrowser } from "./browser.mjs";
 
-test("board movement, version conflicts, request failures and demo reset in Chromium", async (t) => {
-  const browser = await chromium.launch({ executablePath: process.env.JEKRO_CHROMIUM_PATH });
+test("board movement, version conflicts, request failures and demo reset", async (t) => {
+  const browser = await launchBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 880 }, colorScheme: "light" });
   page.setDefaultTimeout(6000);

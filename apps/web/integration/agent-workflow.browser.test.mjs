@@ -4,13 +4,13 @@ import { once } from "node:events";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { chromium } from "playwright-core";
+import { launchBrowser } from "./browser.mjs";
 
 const screenshotDirectory = process.env.JEKRO_WORKFLOW_SCREENSHOTS;
 const workerDatabase = process.env.JEKRO_BROWSER_WORKER_DATABASE_URL;
 
-test("scripted proposals, human review, worker execution and stale proposals in Chromium", async (t) => {
-  const browser = await chromium.launch({ executablePath: process.env.JEKRO_CHROMIUM_PATH });
+test("scripted proposals, human review, worker execution and stale proposals", async (t) => {
+  const browser = await launchBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 920 }, colorScheme: "light" });
   page.setDefaultTimeout(8000);
@@ -132,7 +132,11 @@ test("scripted proposals, human review, worker execution and stale proposals in 
   await screenshot("06-stale-proposal-dark-mobile");
 
   await navigate("Overview");
-  assert.equal(await page.locator(".approval b").textContent(), "1");
+  assert.equal(await page.locator(".approval b").textContent(), "0");
+  await screenshot("07-overview-stale-dark-mobile");
+  await page.setViewportSize({ width: 1440, height: 920 });
+  await page.getByRole("button", { name: "Light mode" }).click();
+  await screenshot("08-overview-stale-light");
 
   // Simulate another tab committing an edit after the approval screen's last read.
   const raceTitle = "Expose queue depth on the health dashboard";

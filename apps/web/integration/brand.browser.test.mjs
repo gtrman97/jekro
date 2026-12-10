@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chromium } from "playwright-core";
+import { launchBrowser } from "./browser.mjs";
 
 test("the welcome and workspace marks follow system and saved appearance", async (t) => {
-  const browser = await chromium.launch({ executablePath: process.env.JEKRO_CHROMIUM_PATH });
+  const browser = await launchBrowser();
   t.after(() => browser.close());
   const base = process.env.JEKRO_BROWSER_URL ?? "http://127.0.0.1:5173";
 
