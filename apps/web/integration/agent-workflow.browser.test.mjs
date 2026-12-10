@@ -160,7 +160,15 @@ test("scripted proposals, human review, worker execution and stale proposals", a
 
   await navigate("Overview");
   await page.getByRole("button", { name: "Reset demo" }).click();
+  const reset = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/demo/reset" && response.request().method() === "POST");
   await page.getByRole("dialog").getByRole("button", { name: "Reset demo" }).click();
+  const resetResponse = await reset;
+  assert.equal(resetResponse.status(), 201);
+  const { projectId: replacementId } = await resetResponse.json();
+  assert.notEqual(replacementId, session.projectId);
+  await page.waitForFunction((projectId) =>
+    JSON.parse(sessionStorage.getItem("jekro-demo-session") ?? "null")?.projectId === projectId, replacementId);
   await page.waitForFunction(() => document.querySelector(".approval b")?.textContent === "0");
   await navigate("Board");
   await openTicket("Open", staleTitle);
