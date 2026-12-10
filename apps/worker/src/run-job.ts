@@ -43,18 +43,27 @@ export function createWorkerLedger(pool: Pool): DefaultLedgerService {
   );
 }
 
-export async function runJob(pool: Pool, ledger: DefaultLedgerService): Promise<boolean> {
-  await deadLetterExhaustedJobs(pool);
+export async function runJob(pool: Pool, ledger: DefaultLedgerService, workerId = "in-process"): Promise<boolean> {
+  const deadLetters = await deadLetterExhaustedJobs(pool);
+  if (deadLetters) console.log(JSON.stringify({ event: "jobs_dead_lettered", worker_id: workerId, count: deadLetters }));
   const job = await claimNextJob(pool);
   if (!job) return false;
 
+  const context = { worker_id: workerId, project_id: job.project_id, action_id: job.action_id,
+    job_id: job.id, attempt: job.attempts, recovered_lease: job.recovered };
+  const started = performance.now();
+  console.log(JSON.stringify({ event: "job_claimed", ...context }));
   try {
-    await ledger.executeAction(job.project_id, job.id, job.lease_token);
+    const action = await ledger.executeAction(job.project_id, job.id, job.lease_token);
+    console.log(JSON.stringify({ event: "job_finished", ...context,
+      result: action.status, duration_ms: Math.round(performance.now() - started) }));
   } catch {
     // A lost response from COMMIT may mean the effect already committed.
     // Requeueing still needs the current lease, which a committed job cleared.
-    console.error(JSON.stringify({ event: "execution_interrupted", action_id: job.action_id, attempt: job.attempts }));
-    await retryJob(pool, job.id, job.lease_token);
+    console.error(JSON.stringify({ event: "execution_interrupted", ...context,
+      duration_ms: Math.round(performance.now() - started) }));
+    const requeued = await retryJob(pool, job.id, job.lease_token);
+    console.log(JSON.stringify({ event: "job_retry_checked", ...context, requeued }));
   }
   return true;
 }
