@@ -141,6 +141,11 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version-file: .nvmrc
+          cache: npm
+      - name: Install Chromium and test dependencies
+        run: |
+          npm ci
+          npm exec -w @jekro/web -- playwright-core install --with-deps chromium
       - name: Build and exercise production services
         env:
           JEKRO_DEMO_ENABLED: "true"
@@ -152,3 +157,4 @@ jobs:
           "${compose[@]}" config --quiet
           "${compose[@]}" up --build -d --wait --wait-timeout 120
           node deploy/smoke.mjs -p jekro-ci -f compose.production.yaml
+          JEKRO_BROWSER_URL=http://127.0.0.1:8080 node --test apps/web/integration/agent-workflow.browser.test.mjs
