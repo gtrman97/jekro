@@ -19,6 +19,6 @@ COPY --from=build /runtime/ ./
 USER node
 CMD ["node", "apps/api/src/index.ts"]
 
-FROM nginxinc/nginx-unprivileged:1.28-alpine AS web
+FROM nginxinc/nginx-unprivileged:1.31-alpine AS web
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
 COPY --from=build /app/deploy/nginx.generated.conf /etc/nginx/conf.d/default.conf
