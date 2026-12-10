@@ -5,6 +5,7 @@ import { SignJWT } from "jose";
 import type { TicketStatus } from "@jekro/shared";
 import { authenticate } from "../auth.ts";
 import { ApiError } from "../middleware/errors.ts";
+import { demoConfig } from "../demo-config.ts";
 import { demoAgentName } from "../demo-agent.ts";
 import type { WorkflowConfig } from "./workflow.ts";
 
@@ -21,6 +22,7 @@ const demoTickets: ReadonlyArray<readonly [string, TicketStatus]> = [
 
 export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
   const routes = Router();
+  const limits = demoConfig();
 
   routes.get("/demo", (_request, response) => {
     response.set("Cache-Control", "no-store").json({ enabled: true });
@@ -36,6 +38,7 @@ export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
 
     const client = await pool.connect();
     let discardClient = false;
+    let reclaimed = 0;
     try {
       await client.query("BEGIN");
       // Shared across API processes so simultaneous visitors cannot overshoot provisioning limits.
@@ -44,7 +47,7 @@ export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
         `SELECT count(*)::int AS recent FROM demo_workspaces
          WHERE created_at > statement_timestamp() - interval '1 minute'`,
       );
-      if (usage && usage.recent >= 20) {
+      if (usage && usage.recent >= limits.recent) {
         response.set("Retry-After", "60");
         throw new ApiError(429, "Demo is busy. Try again in a minute.");
       }
@@ -52,13 +55,17 @@ export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
       // Retain any workspace with ledger history or operator-provisioned credentials.
       const { rows: retired } = await client.query<{ project_id: string }>(
         `SELECT p.id AS project_id FROM demo_workspaces d JOIN projects p ON p.id = d.project_id
-         WHERE d.expires_at <= statement_timestamp()
+         WHERE least(d.expires_at, d.revoked_at) <= statement_timestamp() - make_interval(mins => $1)
+           AND d.created_at <= statement_timestamp() - interval '1 minute'
            AND NOT EXISTS (SELECT FROM actions WHERE project_id = p.id)
            AND NOT EXISTS (SELECT FROM agent_keys WHERE project_id = p.id)
-         FOR UPDATE OF p`,
+         ORDER BY least(d.expires_at, d.revoked_at), p.id
+         LIMIT 50
+         FOR UPDATE OF d, p SKIP LOCKED`,
+        [limits.grace],
       );
-      // A proposal can commit while cleanup waits for the project lock. Recheck
-      // under that lock in a fresh statement before deleting any workspace rows.
+      // Recheck in a fresh snapshot under both locks. A writer may have
+      // committed after the candidate statement took its snapshot.
       const candidates = retired.map(({ project_id }) => project_id);
       const retiredIds = candidates.length ? (await client.query<{ id: string }>(
         `SELECT id FROM projects p WHERE id = ANY($1::uuid[])
@@ -71,13 +78,20 @@ export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
           await client.query(`DELETE FROM ${table} WHERE project_id = ANY($1::uuid[])`, [retiredIds]);
         }
         await client.query("DELETE FROM projects WHERE id = ANY($1::uuid[])", [retiredIds]);
+        reclaimed = retiredIds.length;
       }
 
-      const { rows: [capacity] } = await client.query<{ total: number }>(
-        "SELECT count(*)::int AS total FROM demo_workspaces",
+      const { rows: [capacity] } = await client.query<{ total: number; active: number }>(
+        `SELECT count(*)::int AS total, count(*) FILTER (
+           WHERE expires_at > statement_timestamp() AND revoked_at IS NULL
+         )::int AS active FROM demo_workspaces`,
       );
-      if (capacity && capacity.total >= 200) {
-        throw new ApiError(503, "Demo capacity reached. Try again later.");
+      if (capacity && (capacity.total >= limits.retained || (!resetting && capacity.active >= limits.active))) {
+        // Preserve any completed cleanup even when admission remains closed.
+        await client.query("COMMIT");
+        if (reclaimed) console.log(JSON.stringify({ event: "demo_workspaces_reclaimed", count: reclaimed }));
+        response.set("Retry-After", "60").status(503).json({ error: "Demo capacity reached. Try again later." });
+        return;
       }
 
       if (principal?.kind === "person") {
@@ -111,9 +125,9 @@ export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
       );
       const { rows: [workspace] } = await client.query<{ expiration: number }>(
         `INSERT INTO demo_workspaces (project_id, reviewer_id, expires_at)
-         VALUES ($1, $2, date_trunc('second', statement_timestamp()) + interval '1 hour')
+         VALUES ($1, $2, date_trunc('second', statement_timestamp()) + make_interval(mins => $3))
          RETURNING extract(epoch FROM expires_at)::int AS expiration`,
-        [projectId, reviewerId],
+        [projectId, reviewerId, limits.lifetime],
       );
       if (!workspace) throw new Error("No demo workspace returned");
       const token = await new SignJWT({ demoProjectId: projectId })
@@ -121,6 +135,7 @@ export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
         .setIssuer("jekro").setAudience("jekro-api").setSubject(reviewerId)
         .setIssuedAt().setExpirationTime(workspace.expiration).sign(jwtSecret);
       await client.query("COMMIT");
+      if (reclaimed) console.log(JSON.stringify({ event: "demo_workspaces_reclaimed", count: reclaimed }));
 
       response.set("Cache-Control", "no-store").status(201).json({
         token, projectId, expiresAt: new Date(workspace.expiration * 1000).toISOString(),

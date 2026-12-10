@@ -241,69 +241,89 @@ test("Class A worker on PostgreSQL", async (t) => {
     }
   });
 
-  await t.test("a killed worker rolls back an in-flight effect and another worker recovers it", async () => {
-    const fixture = await enqueue();
-    const blocker = await pool.connect();
-    const lockKey = 833001;
-    await blocker.query("SELECT pg_advisory_lock($1)", [lockKey]);
-    const workerUrl = new URL(url);
-    workerUrl.searchParams.set("application_name", "jekro_crash_test_worker");
-    let worker;
-    let exited;
-    const waitFor = async (predicate) => {
-      const deadline = Date.now() + 5_000;
-      while (!await predicate()) {
-        assert.ok(Date.now() < deadline, "Timed out waiting for worker database state");
-        await setTimeout(25);
+  const interruptionScenarios = [
+    ["SIGKILL", "a killed worker rolls back an in-flight effect and another worker recovers it"],
+    ["SIGTERM", "a terminating worker drains its in-flight effect"],
+  ];
+  for (const [signal, description] of interruptionScenarios) {
+    await t.test(description, async () => {
+      const fixture = await enqueue();
+      const blocker = await pool.connect();
+      const lockKey = 833001;
+      await blocker.query("SELECT pg_advisory_lock($1)", [lockKey]);
+      const workerUrl = new URL(url);
+      workerUrl.searchParams.set("application_name", "jekro_crash_test_worker");
+      let worker;
+      let exited;
+      let unlocked = false;
+      const waitFor = async (predicate) => {
+        const deadline = Date.now() + 5_000;
+        while (!await predicate()) {
+          assert.ok(Date.now() < deadline, "Timed out waiting for worker database state");
+          await setTimeout(25);
+        }
+      };
+      const workerSessions = async () => (await pool.query(`
+        SELECT wait_event FROM pg_stat_activity WHERE application_name = $1`,
+      ["jekro_crash_test_worker"])).rows;
+      try {
+        await pool.query(`
+          CREATE FUNCTION test_fail_success_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            PERFORM pg_advisory_xact_lock(833001);
+            RETURN NEW;
+          END;
+          $$;
+          CREATE TRIGGER test_fail_success_audit BEFORE INSERT ON action_events
+          FOR EACH ROW WHEN (NEW.event_type = 'action_succeeded')
+          EXECUTE FUNCTION test_fail_success_audit()
+        `);
+        worker = spawn(process.execPath, [fileURLToPath(new URL("../src/index.ts", import.meta.url))], {
+          env: { ...process.env, DATABASE_URL: workerUrl.href },
+          stdio: "ignore",
+        });
+        exited = once(worker, "exit");
+        await waitFor(async () => (await workerSessions()).some(({ wait_event }) => wait_event === "advisory"));
+        assert.equal((await snapshot(fixture)).ticket, "open");
+        worker.kill(signal);
+        if (signal === "SIGTERM") {
+          await blocker.query("SELECT pg_advisory_unlock($1)", [lockKey]);
+          unlocked = true;
+        }
+        assert.deepEqual(await exited, signal === "SIGTERM" ? [0, null] : [null, "SIGKILL"]);
+      } finally {
+        if (worker?.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
+        if (exited) await exited;
+        if (!unlocked) await blocker.query("SELECT pg_advisory_unlock($1)", [lockKey]);
+        blocker.release();
+        await waitFor(async () => (await workerSessions()).length === 0);
+        await pool.query("DROP FUNCTION IF EXISTS test_fail_success_audit() CASCADE");
       }
-    };
-    const workerSessions = async () => (await pool.query(`
-      SELECT wait_event FROM pg_stat_activity WHERE application_name = $1`,
-    ["jekro_crash_test_worker"])).rows;
-    try {
-      await pool.query(`
-        CREATE FUNCTION test_fail_success_audit() RETURNS trigger LANGUAGE plpgsql AS $$
-        BEGIN
-          PERFORM pg_advisory_xact_lock(833001);
-          RETURN NEW;
-        END;
-        $$;
-        CREATE TRIGGER test_fail_success_audit BEFORE INSERT ON action_events
-        FOR EACH ROW WHEN (NEW.event_type = 'action_succeeded')
-        EXECUTE FUNCTION test_fail_success_audit()
-      `);
-      worker = spawn(process.execPath, [fileURLToPath(new URL("../src/index.ts", import.meta.url))], {
-        env: { ...process.env, DATABASE_URL: workerUrl.href },
-        stdio: "ignore",
-      });
-      exited = once(worker, "exit");
-      await waitFor(async () => (await workerSessions()).some(({ wait_event }) => wait_event === "advisory"));
-      assert.equal((await snapshot(fixture)).ticket, "open");
-      worker.kill("SIGKILL");
-      assert.deepEqual(await exited, [null, "SIGKILL"]);
-    } finally {
-      if (worker?.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
-      if (exited) await exited;
-      await blocker.query("SELECT pg_advisory_unlock($1)", [lockKey]);
-      blocker.release();
-      await waitFor(async () => (await workerSessions()).length === 0);
-      await pool.query("DROP FUNCTION IF EXISTS test_fail_success_audit() CASCADE");
-    }
-    const abandoned = await snapshot(fixture);
-    assert.equal(abandoned.ticket, "open");
-    assert.equal(abandoned.state, "approved");
-    assert.equal(abandoned.result, null);
-    assert.equal(abandoned.job, "running");
-    assert.equal((await events(fixture)).length, 2);
-    await pool.query("UPDATE jobs SET lease_expires_at = clock_timestamp() - interval '2 seconds' WHERE id = $1",
-      [fixture.jobId]);
-    assert.equal(await runJob(pool, ledger), true);
-    const recovered = await snapshot(fixture);
-    assert.equal(recovered.state, "succeeded");
-    assert.equal(recovered.job, "completed");
-    assert.equal(recovered.attempts, 2);
-    assert.equal(recovered.version, 2);
-  });
+      const abandoned = await snapshot(fixture);
+      if (signal === "SIGTERM") {
+        assert.equal(abandoned.ticket, "in_progress");
+        assert.equal(abandoned.state, "succeeded");
+        assert.equal(abandoned.job, "completed");
+        assert.equal(abandoned.attempts, 1);
+        assert.equal(abandoned.version, 2);
+        assert.equal(await runJob(pool, ledger), false);
+        return;
+      }
+      assert.equal(abandoned.ticket, "open");
+      assert.equal(abandoned.state, "approved");
+      assert.equal(abandoned.result, null);
+      assert.equal(abandoned.job, "running");
+      assert.equal((await events(fixture)).length, 2);
+      await pool.query("UPDATE jobs SET lease_expires_at = clock_timestamp() - interval '2 seconds' WHERE id = $1",
+        [fixture.jobId]);
+      assert.equal(await runJob(pool, ledger), true);
+      const recovered = await snapshot(fixture);
+      assert.equal(recovered.state, "succeeded");
+      assert.equal(recovered.job, "completed");
+      assert.equal(recovered.attempts, 2);
+      assert.equal(recovered.version, 2);
+    });
+  }
 
   await t.test("the worker entry point executes only Class A and preserves outcome_unknown", async () => {
     const internal = await enqueue();

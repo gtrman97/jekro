@@ -1,0 +1,92 @@
+x-runtime: &runtime
+  image: jekro-runtime:local
+  build:
+    context: .
+    target: runtime
+  init: true
+  stop_grace_period: 70s
+  restart: unless-stopped
+
+x-database-url: &database-url
+  DATABASE_URL: postgresql://jekro:${JEKRO_DB_PASSWORD:?Set JEKRO_DB_PASSWORD}@postgres:5432/jekro
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: jekro
+      POSTGRES_PASSWORD: ${JEKRO_DB_PASSWORD:?Set JEKRO_DB_PASSWORD}
+      POSTGRES_DB: jekro
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U jekro -d jekro"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  migrate:
+    <<: *runtime
+    command: ["node", "apps/api/scripts/migrate.mjs"]
+    environment: *database-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *runtime
+    environment:
+      <<: *database-url
+      HOST: 0.0.0.0
+      JEKRO_JWT_SECRET: ${JEKRO_JWT_SECRET:?Set JEKRO_JWT_SECRET}
+      JEKRO_DEMO_ENABLED: ${JEKRO_DEMO_ENABLED:-false}
+      JEKRO_DEMO_ACTIVE_LIMIT: ${JEKRO_DEMO_ACTIVE_LIMIT:-100}
+      JEKRO_DEMO_RETAINED_LIMIT: ${JEKRO_DEMO_RETAINED_LIMIT:-1000}
+      JEKRO_DEMO_REQUESTS_PER_MINUTE: ${JEKRO_DEMO_REQUESTS_PER_MINUTE:-20}
+      JEKRO_DEMO_LIFETIME_MINUTES: ${JEKRO_DEMO_LIFETIME_MINUTES:-60}
+      JEKRO_DEMO_CLEANUP_GRACE_MINUTES: ${JEKRO_DEMO_CLEANUP_GRACE_MINUTES:-5}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/readyz').then(r => { if (!r.ok) process.exitCode = 1 })"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+
+  worker:
+    <<: *runtime
+    command: ["node", "apps/worker/src/index.ts"]
+    environment:
+      <<: *database-url
+      JEKRO_WORKER_HEARTBEAT_FILE: /tmp/jekro-worker-heartbeat
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, node, -e, "if (Date.now() - require('node:fs').statSync('/tmp/jekro-worker-heartbeat').mtimeMs > 120000) process.exitCode = 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+
+  web:
+    build:
+      context: .
+      target: web
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${JEKRO_HTTP_PORT:-8080}:8080"
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:8080/api/readyz"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

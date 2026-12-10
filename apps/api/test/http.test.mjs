@@ -33,6 +33,18 @@ test("serves health using Express pathname matching", async (t) => {
   assert.equal(await head.text(), "");
 });
 
+test("process liveness is independent of database readiness", async (t) => {
+  const request = await listen(t);
+  const live = await request("/healthz");
+  assert.equal(live.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(live.headers.get("x-frame-options"), "DENY");
+  assert.match(live.headers.get("x-request-id"), /^[a-f0-9-]{36}$/);
+  await assertJson(live, 200, { status: "ok" });
+  const readiness = await request("/readyz");
+  assert.equal(readiness.headers.get("cache-control"), "no-store");
+  await assertJson(readiness, 503, { status: "unavailable" });
+});
+
 test("Express answers OPTIONS for known routes", async (t) => {
   const request = await listen(t);
   for (const [path, methods] of [["/health", ["GET", "HEAD"]], ["/tickets", ["POST"]]]) {

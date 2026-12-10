@@ -14,8 +14,10 @@ if (!process.env.DATABASE_URL) {
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   max: 1,
+  connectionTimeoutMillis: 10_000,
 });
 
+let migration;
 try {
   const files = (await readdir(migrationsDir))
     .filter((file) => /^\d+_[a-z0-9_]+\.sql$/.test(file))
@@ -49,6 +51,7 @@ try {
 
     for (const file of files) {
       const version = file.slice(0, -4);
+      migration = version;
 
       const sql = await readFile(
         new URL(`../../../db/migrations/${file}`, import.meta.url),
@@ -63,10 +66,7 @@ try {
         if (storedChecksum === null) {
           console.log(`Checksum not yet recorded for ${version}`);
         } else if (storedChecksum !== checksum) {
-          throw new Error(
-            `Checksum mismatch for ${version}. ` +
-              "An applied migration file has changed.",
-          );
+          throw Object.assign(new Error("An applied migration file has changed"), { code: "CHECKSUM_MISMATCH" });
         } else {
           console.log(`Verified and skipped ${version}`);
         }
@@ -106,7 +106,10 @@ try {
     client.release();
   }
 } catch (error) {
-  console.error("Migration failed:", error);
+  // Driver errors can contain the supplied connection URL or database values.
+  const code = typeof error?.code === "string" && /^[A-Z0-9_]+$/.test(error.code)
+    ? error.code : "UNEXPECTED_ERROR";
+  console.error(JSON.stringify({ event: "migration_failed", code, migration }));
   process.exitCode = 1;
 } finally {
   await pool.end();

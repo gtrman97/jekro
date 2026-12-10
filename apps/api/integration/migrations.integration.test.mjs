@@ -59,7 +59,7 @@ test("upgrades an earlier SQL schema, preserves rows, and skips applied migratio
     const statusMigration = files[2];
     const statusMigrationPath = join(migrations, statusMigration);
     await appendFile(statusMigrationPath, "\nSELECT * FROM absent_status_migration_fixture;\n");
-    assert.match(migrate(1).stderr, /absent_status_migration_fixture/);
+    assert.match(migrate(1).stderr, /"code":"42P01".*"migration":"0003_correct_ticket_statuses"/);
     const { rows: [rolledBackTicket] } = await pool.query(
       "SELECT id, status, version FROM tickets WHERE id = $1", [ticket.id],
     );
@@ -126,7 +126,7 @@ test("upgrades an earlier SQL schema, preserves rows, and skips applied migratio
 
     await writeFile(join(migrations, "9998_rollback_probe.sql"), "CREATE TABLE rollback_probe (id integer);");
     await writeFile(join(migrations, "9999_failing_probe.sql"), "SELECT * FROM absent_migration_fixture;");
-    assert.match(migrate(1).stderr, /absent_migration_fixture/);
+    assert.match(migrate(1).stderr, /"code":"42P01"/);
     const rollback = await pool.query("SELECT to_regclass('rollback_probe') AS probe");
     assert.equal(rollback.rows[0].probe, null);
     const afterFailure = await pool.query("SELECT version, checksum FROM schema_migrations ORDER BY version");

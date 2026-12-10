@@ -124,3 +124,8 @@ A definitive stale or unauthorized action instead records `failed` and
 completes its job. Inspect the action events and worker logs when reviewing
 dead letters. The worker only claims internal actions. The database retains
 `outcome_unknown` for later external execution classes.
+
+## Deployment
+
+See the [production deployment guide](docs/production.md) for Compose setup,
+health checks, backup, and demo operating limits.

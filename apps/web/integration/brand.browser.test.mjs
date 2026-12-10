@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chromium } from "playwright-core";
+import { launchBrowser } from "./browser.mjs";
 
 test("the welcome and workspace marks follow system and saved appearance", async (t) => {
-  const browser = await chromium.launch({ executablePath: process.env.JEKRO_CHROMIUM_PATH });
+  const browser = await launchBrowser();
   t.after(() => browser.close());
   const base = process.env.JEKRO_BROWSER_URL ?? "http://127.0.0.1:5173";
 
@@ -23,7 +23,9 @@ test("the welcome and workspace marks follow system and saved appearance", async
           }, { container, filename });
           assert.equal(await mark.getAttribute("alt"), "");
           const { width, height } = await mark.boundingBox();
-          assert.deepEqual({ width, height }, { width: 35, height: 35 });
+          // Engines differ in how they represent the same CSS size as a float.
+          assert.ok(Math.abs(width - 35) < 0.01, `Expected 35px width, got ${width}`);
+          assert.ok(Math.abs(height - 35) < 0.01, `Expected 35px height, got ${height}`);
         };
         const toggle = page.getByRole("button", { name: "Dark mode" });
         const welcome = ".welcome-header";

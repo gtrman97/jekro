@@ -43,6 +43,7 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
   }
 
   const request = await start(true);
+  assert.deepEqual((await request(200, "/readyz")).data, { status: "ready" });
   const disabled = await start(false);
   const post = { method: "POST", json: true };
   const enroll = async () => {
@@ -193,7 +194,7 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
     assert.deepEqual(proposals[0].payload, { status: "in_progress" });
     assert.equal(proposals[0].payloadHash, created.payloadHash);
     assert.deepEqual((await overview(first)).pendingTicketIds, [target.id]);
-    assert.equal((await overview(first)).pendingApprovals, 2);
+    assert.equal((await overview(first)).pendingApprovals, 1);
     assert.equal((await pool.query("SELECT 1 FROM jobs WHERE action_id = $1", [created.id])).rowCount, 0);
 
     const approvePath = (id) => `${firstPath}/actions/${id}/approve`;
@@ -260,9 +261,39 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
     expires_at = now() - interval '1 hour' WHERE project_id = ANY($1::uuid[])`,
   [[first.projectId, second.projectId]]);
   await request(401, secondPath, { token: second.token });
-  await enroll();
+  const locked = await pool.connect();
+  try {
+    await locked.query("BEGIN");
+    await locked.query("SELECT 1 FROM demo_workspaces WHERE project_id = $1 FOR SHARE", [second.projectId]);
+    await enroll();
+    assert.equal((await pool.query("SELECT 1 FROM projects WHERE id = $1", [second.projectId])).rowCount, 1);
+  } finally {
+    await locked.query("ROLLBACK");
+    locked.release();
+  }
+  await Promise.all([enroll(), enroll()]);
+  await overview(replacement);
   assert.equal((await pool.query("SELECT 1 FROM projects WHERE id = $1", [second.projectId])).rowCount, 0);
   assert.equal((await pool.query("SELECT 1 FROM action_events WHERE action_id = $1", [action.id])).rowCount, 1);
+
+  await t.test("cleanup preserves an expired workspace with a queued execution", async () => {
+    const session = await enroll();
+    const workspacePath = `/projects/${session.projectId}`;
+    const ticket = (await overview(session)).tickets.find(({ status }) => status === "open");
+    const { data: proposal } = await request(200, `${workspacePath}/tickets/${ticket.id}/run-demo-agent`, {
+      ...post, token: session.token, body: { expectedVersion: ticket.version },
+    });
+    await request(200, `${workspacePath}/actions/${proposal.id}/approve`, {
+      ...post, token: session.token, body: { payloadHash: proposal.payloadHash },
+    });
+    await pool.query(`UPDATE demo_workspaces SET created_at = now() - interval '2 hours',
+      expires_at = now() - interval '1 hour' WHERE project_id = $1`, [session.projectId]);
+    await enroll();
+    assert.equal((await pool.query("SELECT status FROM jobs WHERE action_id = $1", [proposal.id])).rows[0].status, "pending");
+    assert.equal(await runJob(pool, createWorkerLedger(pool)), true);
+    const { rows: [updated] } = await pool.query("SELECT status, version FROM tickets WHERE id = $1", [ticket.id]);
+    assert.deepEqual(updated, { status: "in_progress", version: ticket.version + 1 });
+  });
 
   await pool.query(`WITH seeded AS (
     INSERT INTO projects (name) SELECT 'Throttle fixture' FROM generate_series(1, 20) RETURNING id

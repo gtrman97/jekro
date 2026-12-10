@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
 
 import { sweepExpiredProposals } from "@jekro/ledger";
@@ -14,13 +16,18 @@ const pool = new pg.Pool({
   statement_timeout: 55_000,
   idle_in_transaction_session_timeout: 55_000,
 });
-pool.on("error", () => console.error(JSON.stringify({ event: "worker_database_connection_lost" })));
+const workerId = randomUUID();
+const log = (event: string) => console.log(JSON.stringify({ event, worker_id: workerId }));
+pool.on("error", () => log("worker_database_connection_lost"));
 const ledger = createWorkerLedger(pool);
 const shutdown = new AbortController();
 process.once("SIGINT", () => shutdown.abort());
 process.once("SIGTERM", () => shutdown.abort());
 
 let nextExpirySweep = 0;
+let nextHeartbeat = 0;
+const heartbeatFile = process.env.JEKRO_WORKER_HEARTBEAT_FILE;
+log("worker_started");
 try {
   while (!shutdown.signal.aborted) {
     try {
@@ -28,9 +35,15 @@ try {
         await sweepExpiredProposals(pool);
         nextExpirySweep = Date.now() + 60_000;
       }
-      if (await runJob(pool, ledger)) continue;
+      const processed = await runJob(pool, ledger, workerId);
+      if (Date.now() >= nextHeartbeat) {
+        if (heartbeatFile) await writeFile(heartbeatFile, workerId, { mode: 0o600 });
+        log("worker_heartbeat");
+        nextHeartbeat = Date.now() + 15_000;
+      }
+      if (processed) continue;
     } catch {
-      console.error(JSON.stringify({ event: "worker_poll_failed" }));
+      log("worker_poll_failed");
     }
     await setTimeout(1_000, undefined, { signal: shutdown.signal });
   }
@@ -39,5 +52,7 @@ try {
     throw error;
   }
 } finally {
+  log("worker_stopping");
   await pool.end();
+  log("worker_stopped");
 }
