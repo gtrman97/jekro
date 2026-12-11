@@ -1,8 +1,8 @@
-# Authenticated status-change workflow
+# Authenticated internal action workflow
 
 The API reads project roles from PostgreSQL using the subject of a verified
 human JWT. Agents authenticate with revocable project API keys and need an
-explicit `set_status` grant. Admins and Managers may approve. The API generates
+explicit grant for each action type. Admins and Managers may approve. The API generates
 the preview from the ticket and derives the proposer and approver from their
 credentials. Approval accepts the hash shown on the proposal. The ledger
 checks the hash and ticket version and commits the approval event and job
@@ -12,17 +12,26 @@ together. The worker applies the effect and records the result.
 
 All paths below are relative to `/projects/:projectId`. Use
 `Authorization: Bearer <credential>` and `Content-Type: application/json` for POST
-bodies. Agents can use read routes with the `set_status` grant. Their action and
-event reads are limited to that type.
+bodies. Agents can read tickets with a supported grant. Their action and event reads
+are limited to their granted action types.
 
 | Method and path | Request and response |
 | --- | --- |
 | `GET /` | Human members only. Returns the project overview and dashboard counts. See the [browser demo contract](browser-demo.md#http-contracts). |
-| `GET /tickets/:ticketId` | Returns the ticket's ID, title, status and version. |
+| `GET /tickets/:ticketId` | Returns the ticket's ID, title, status, priority and version. |
 | `POST /actions` | Agent only. Send an `Idempotency-Key` header (1–128 visible ASCII characters) and `{"actionType":"set_status","ticketId":"…","baseVersion":1,"payload":{"status":"in_progress"}}`. Returns the action ID, state, payload hash, base version and timestamps, with a `Location` header. Repeat the same body and key to retrieve the original action even after execution. |
 | `GET /actions/:actionId` | Returns the stored payload, preview, payload hash, base version, proposer ID, state and execution result. The preview has the shape `{"status":{"from":"open","to":"in_progress"}}`. |
 | `POST /actions/:actionId/approve` | Admin or Manager only. Send `{"payloadHash":"…"}` using the reviewed action's hash. Returns the approved action. A repeated approval returns 409 and creates no additional job. |
 | `GET /tickets/:ticketId/history?after=<cursor>` | Returns up to 100 events in ascending event ID order with actor, transition, details and successful execution result. Omit `after` for the first page and use `nextCursor` for the following page when present. |
+
+The same proposal endpoint supports the following actions. Every registered
+action requires a human approval in the current implementation.
+
+| Action | Payload | Review and execution |
+| --- | --- | --- |
+| `set_status` | `{"status":"in_progress"}` | Preview shows old and new status. Approval and execution check the ticket version. |
+| `set_priority` | `{"priority":"high"}` | Accepts `low`, `normal`, `high`, and `urgent`. Preview shows old and new priority. Approval and execution check the ticket version. |
+| `add_comment` | `{"body":"Confirm customer impact."}` | Preview shows the exact nonblank comment, up to 2,000 UTF-16 code units. Proposing requires the current ticket version. Once proposed, the comment can be approved and appended across later ticket changes. The effect leaves the version intact. |
 
 Success responses use 200. Missing or invalid credentials return 401. Project
 or capability denials return 403. Resource IDs absent from the selected project

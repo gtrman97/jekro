@@ -56,14 +56,14 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   await page.getByRole("alert").getByRole("button", { name: "Retry" }).click();
   await ready.waitFor();
   await page.getByText("Scripted demo agent", { exact: true }).waitFor();
-  assert.deepEqual(await detail.allTextContents(), ["Open", "1"]);
+  assert.deepEqual(await detail.allTextContents(), ["Open", "Normal", "1"]);
   await screenshot("01-before-invocation-light");
 
   await run.focus();
   await page.keyboard.press("Enter");
   await preview.getByText("Awaiting approval", { exact: true }).waitFor();
   assert.deepEqual(await preview.locator("dd").allTextContents(), ["Open", "In Progress"]);
-  assert.deepEqual(await detail.allTextContents(), ["Open", "1"]);
+  assert.deepEqual(await detail.allTextContents(), ["Open", "Normal", "1"]);
   await history.getByText("Agent proposed a status change", { exact: true }).waitFor();
   await screenshot("02-pending-proposal-light");
 
@@ -79,7 +79,7 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   if (workerDatabase) {
     await preview.getByText("Queued", { exact: true }).waitFor();
     await preview.getByText("Approved. Waiting for the background worker.", { exact: true }).waitFor();
-    assert.deepEqual(await detail.allTextContents(), ["Open", "1"]);
+    assert.deepEqual(await detail.allTextContents(), ["Open", "Normal", "1"]);
     await history.getByText("Reviewer approved the change and queued execution", { exact: true }).waitFor();
     assert.equal(await history.getByText("Worker changed the ticket status").count(), 0);
     const worker = spawn(process.execPath, ["src/index.ts"], {
@@ -94,14 +94,14 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   }
 
   await preview.getByText("Executed", { exact: true }).waitFor();
-  assert.deepEqual(await detail.allTextContents(), ["In Progress", "2"]);
+  assert.deepEqual(await detail.allTextContents(), ["In Progress", "Normal", "2"]);
   await history.getByText("Worker changed the ticket status", { exact: true }).waitFor();
   await history.getByText("Worker started execution", { exact: true }).waitFor();
   assert.equal(await history.getByText("Worker changed the ticket status", { exact: true }).count(), 1);
   await screenshot("04-executed-with-history-light");
   await page.reload();
   await preview.getByText("Executed", { exact: true }).waitFor();
-  assert.deepEqual(await detail.allTextContents(), ["In Progress", "2"]);
+  assert.deepEqual(await detail.allTextContents(), ["In Progress", "Normal", "2"]);
   await navigate("Overview");
   await page.waitForFunction(() => [...document.querySelectorAll(".metric strong")].map((node) =>
     node.textContent).join(",") === "2,3,2,1");
@@ -109,6 +109,24 @@ test("scripted proposals, human review, worker execution and stale proposals", a
 
   await navigate("Board");
   await card("In Progress", firstTitle).waitFor();
+  await openTicket("In Progress", firstTitle);
+  await page.getByRole("button", { name: "Propose triage comment" }).click();
+  const comment = page.getByRole("article", { name: "Comment proposal" });
+  await comment.getByText(/Triage checklist: confirm the impact/).waitFor();
+  await page.getByRole("button", { name: "Propose higher priority" }).click();
+  const priority = page.getByRole("article", { name: "Priority change proposal" });
+  await priority.getByText("Awaiting approval").waitFor();
+  assert.deepEqual(await priority.locator("dd").allTextContents(), ["normal", "high"]);
+  await priority.getByRole("button", { name: "Approve proposal" }).click();
+  await priority.getByText("Executed").waitFor();
+  assert.deepEqual(await detail.allTextContents(), ["In Progress", "High", "3"]);
+  await comment.getByText("Awaiting approval").waitFor();
+  await comment.getByRole("button", { name: "Approve proposal" }).click();
+  await comment.getByText("Executed").waitFor();
+  await history.getByText("Worker posted the triage comment", { exact: true }).waitFor();
+  await history.getByText("Priority set to high.", { exact: true }).waitFor();
+  assert.deepEqual(await detail.allTextContents(), ["In Progress", "High", "3"]);
+  await navigate("Board");
   await openTicket("Open", staleTitle);
   await run.click();
   await preview.getByText("Awaiting approval", { exact: true }).waitFor();
@@ -122,7 +140,7 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   await preview.getByText("Stale", { exact: true }).waitFor();
   await preview.getByRole("alert").getByText(/ticket changed/).waitFor();
   assert.equal(await approval.isDisabled(), true);
-  assert.deepEqual(await detail.allTextContents(), ["In Review", "2"]);
+  assert.deepEqual(await detail.allTextContents(), ["In Review", "Normal", "2"]);
   assert.equal(await history.locator("li").count(), 1);
   await page.getByRole("button", { name: "Dark mode" }).click();
   await screenshot("05-stale-proposal-dark");

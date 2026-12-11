@@ -37,6 +37,22 @@ the Vite terminal.
    start, and success events in **Action history**. Check the board and Overview,
    then reload the ticket to verify persistence.
 
+## Priority and triage comment
+
+1. Open an **Open** ticket and select **Propose triage comment**. Review the
+   exact checklist text and leave this proposal awaiting approval.
+2. Select **Run Agent** and approve the **Open → In Progress** change.
+3. When it executes, select **Propose higher priority**. Review and approve
+   **Normal → High**. Verify the ticket priority and audit history.
+4. Approve the original comment after both updates. The worker posts the exact
+   approved text and records it in **Action history**. Appending the comment
+   leaves the ticket version unchanged.
+
+The script stages the strict status and priority proposals on successive
+ticket versions. A human edit still makes a pending strict action stale.
+The comment can be approved and executed independently because it appends
+a new record. Every action in this demo requires a reviewer's approval.
+
 ## Stale proposal
 
 1. Run the scripted agent on another Open ticket and leave its proposal pending.
@@ -93,13 +109,15 @@ restored in the new workspace.
 The default is disabled. Use a dedicated database and a server-only
 `JEKRO_JWT_SECRET` of at least 32 bytes. Migration `0008_demo_workspaces`
 adds the demo registry. Apply it before starting the updated API. Migration `0009_index_ticket_actions` adds an index for bounded ticket proposal reads.
-Both changes are additive. For an application rollback, disable the demo and retain the
-migration and its records.
+Migration `0011_ticket_triage` adds ticket priority and the comment table. Existing
+tickets default to Normal without a version change. Retain the additive
+migration and its records if rolling back the application.
 
 Provisioning runs in one transaction. It creates a new project, a unique
 human subject with Manager membership, eight tickets, and an active scripted
-agent principal with a `set_status` grant. The browser receives a signed
-human bearer JWT scoped to the new project, with a matching one-hour
+agent principal with `set_status`, `set_priority`, and `add_comment` grants.
+Use **Reset demo** to get the new grants in a workspace created before the upgrade.
+The browser receives a signed human bearer JWT scoped to the new project, with a matching one-hour
 expiration in PostgreSQL. Project routes check both the claim and membership.
 The browser keeps the session in tab-scoped session storage across reloads.
 Treat the bearer as sensitive. JavaScript on the same origin can access it.
@@ -107,7 +125,7 @@ A duplicated tab can inherit the original tab's session. Use an independent
 browser profile for a separate visitor.
 
 Browser invocation requires the active demo reviewer and Manager or Admin access.
-The API resolves the seeded agent and its `set_status` grant inside the ledger
+The API resolves the seeded agent and the requested action grant inside the ledger
 transaction. No agent key is needed. The operator API remains available for
 scoped credentials via the [authenticated workflow guide](authenticated-workflow.md).
 Work already approved before natural session expiration may
@@ -152,17 +170,17 @@ an added `/api` prefix at its origin.
 | `POST /demo/reset` | Same response as provisioning. Requires the current demo Bearer token. |
 | `GET /projects/:projectId` | Human membership required. Returns project ID and name, up to 100 tickets sorted by title and ID, all ticket counts by status, up to 100 active agents with grants, pending approval count, `mayApprove` and `mayUpdateTickets`. Zero-count statuses may be absent. |
 | `GET /projects/:projectId/tickets/:ticketId` | Existing project-scoped ticket detail contract. |
-| `GET /projects/:projectId/tickets/:ticketId/agent-workflow` | Human project membership required. Returns a ticket snapshot, the active demo agent when available, and up to 10 newest status proposals with their persisted payload, preview, hash, state, expiry, and job status. |
-| `POST /projects/:projectId/tickets/:ticketId/run-demo-agent` | Requires an active demo reviewer with approval access and JSON `{"expectedVersion":1}`. Returns the ledger proposal and its Location. |
+| `GET /projects/:projectId/tickets/:ticketId/agent-workflow` | Human project membership required. Returns a ticket snapshot, the active demo agent when available, and up to 10 newest internal proposals with their persisted payload, preview, hash, state, expiry, and job status. |
+| `POST /projects/:projectId/tickets/:ticketId/run-demo-agent` | Requires an active demo reviewer with approval access and JSON `{"expectedVersion":1}`. Optional `actionType` defaults to `set_status` and also accepts `set_priority` and `add_comment`. Returns the ledger proposal and its Location. |
 | `POST /projects/:projectId/actions/:actionId/approve` | Existing hash-bound approval with JSON `{"payloadHash":"…"}`. Approval and job enqueue commit together. |
 | `GET /projects/:projectId/tickets/:ticketId/history?recent=true` | Returns the 100 newest persisted events and a `hasMore` flag; the existing ascending cursor mode remains available. |
-| `PATCH /projects/:projectId/tickets/:ticketId/status` | Accepts `{"status":"in_review","expectedVersion":1}` as JSON and returns the persisted `{id,title,status,version}`. |
+| `PATCH /projects/:projectId/tickets/:ticketId/status` | Accepts `{"status":"in_review","expectedVersion":1}` as JSON and returns the persisted `{id,title,status,priority,version}`. |
 
-The invocation key is derived from ticket ID and expected version within the
+The invocation key is derived from action type, ticket ID, and expected version within the
 project and scripted agent scope. Concurrent submissions and retries of that
-version return the original proposal, including after execution. A new version
-can be proposed only while the ticket is Open. The ledger still locks and
-validates the target and rejects a stale new proposal. Repeat approval can
+version return the original proposal, including after execution. The script
+proposes status on an Open ticket and raises Normal priority on an In Progress
+ticket. The ledger locks the target and rejects a stale new proposal. Repeat approval can
 return `not_pending` after the first approval commits; it cannot enqueue a
 second job. The UI refreshes persisted state after mutation failures.
 

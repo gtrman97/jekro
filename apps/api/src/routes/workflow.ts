@@ -2,10 +2,10 @@ import { Router } from "express";
 import { DefaultLedgerService, LedgerConflict } from "@jekro/ledger";
 import type { JsonValue } from "@jekro/ledger";
 import {
-  ApproveActionSchema, HistoryCursorSchema, ProposeStatusSchema, ResourceIdSchema, RunDemoAgentSchema,
-  SetStatusAction, SetTicketStatusPayloadSchema, UpdateTicketStatusSchema,
+  ApproveActionSchema, HistoryCursorSchema, InternalActionSchema, ProposeInternalActionSchema, ResourceIdSchema,
+  RunDemoAgentSchema, UpdateTicketStatusSchema, internalActions, internalPayloads,
 } from "@jekro/shared";
-import type { ProjectOverview } from "@jekro/shared";
+import type { InternalProposal, ProjectOverview } from "@jekro/shared";
 import type { Pool } from "pg";
 import { lockTicketVersionForApproval } from "../approval-target.ts";
 import { authenticate, canApprove, canUpdateTickets, lockDemoSession, projectRole, recheckProposalAgent } from "../auth.ts";
@@ -35,6 +35,15 @@ function resourceId(value: unknown) {
 
 const scopeDenied = () => new ApiError(403, "Project access denied");
 const historyPageSize = 100;
+const supportedActions = InternalActionSchema.options;
+
+function previewChange(proposal: InternalProposal, ticket: { status: string; priority: string }): JsonValue {
+  switch (proposal.actionType) {
+    case "set_status": return { status: { from: ticket.status, to: proposal.payload.status } };
+    case "set_priority": return { priority: { from: ticket.priority, to: proposal.payload.priority } };
+    case "add_comment": return proposal.payload;
+  }
+}
 
 export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig) {
   if (jwtSecret.byteLength < 32) throw new Error("JEKRO_JWT_SECRET must be at least 32 bytes");
@@ -48,21 +57,21 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
           throw scopeDenied();
         }
         const { rows: [agent] } = await client.query<{ permitted: boolean }>(
-          `SELECT a.is_active AND 'set_status' = ANY(a.allowed_action_types) AS permitted
+          `SELECT a.is_active AND p.action_type = ANY(a.allowed_action_types) AS permitted
            FROM actions p JOIN agents a ON (a.project_id, a.id) = (p.project_id, p.proposed_by_agent_id)
-           WHERE p.project_id = $1 AND p.id = $2 AND p.action_type = 'set_status'
+           WHERE p.project_id = $1 AND p.id = $2 AND p.action_type = ANY($3::text[])
            FOR SHARE OF a`,
-          [projectId, actionId],
+          [projectId, actionId, supportedActions],
         );
         if (!agent?.permitted) throw scopeDenied();
       },
     },
     lockTicketVersionForApproval,
-    new Map([["set_status", {
-      ...SetStatusAction,
-      validatePayload: (payload) => SetTicketStatusPayloadSchema.safeParse(payload).success,
+    new Map(supportedActions.map((type) => [type, {
+      ...internalActions[type],
+      validatePayload: (payload: JsonValue) => internalPayloads[type].safeParse(payload).success,
       async execute() { throw new Error("Only the worker executes actions"); },
-    }]]),
+    }])),
     async () => false,
   );
 
@@ -75,7 +84,7 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     let mayApprove = false;
     let mayUpdateTickets = false;
     if (principal.kind === "agent") {
-      if (principal.projectId !== projectId || !principal.allowedActions.includes("set_status")) throw scopeDenied();
+      if (principal.projectId !== projectId || !supportedActions.some((action) => principal.allowedActions.includes(action))) throw scopeDenied();
     } else {
       if (principal.demoProjectId && principal.demoProjectId !== projectId) throw scopeDenied();
       const role = await projectRole(pool, projectId, principal.id);
@@ -94,7 +103,7 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     // One statement gives the dashboard a consistent snapshot of counts and rows.
     const { rows: [workspace] } = await pool.query<Omit<ProjectOverview, "mayApprove" | "mayUpdateTickets">>(
       `WITH visible_tickets AS (
-         SELECT id, title, status, version FROM tickets WHERE project_id = $1
+         SELECT id, title, status, priority, version FROM tickets WHERE project_id = $1
          ORDER BY title, id LIMIT 100
        )
        SELECT p.id, p.name,
@@ -109,10 +118,10 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
          (SELECT count(*)::int FROM actions a
            JOIN tickets t ON (t.project_id, t.id) = (a.project_id, a.ticket_id)
            WHERE a.project_id = p.id AND a.state = 'proposed'
-             AND a.expires_at > statement_timestamp() AND a.base_version = t.version) AS "pendingApprovals",
+             AND a.expires_at > statement_timestamp() AND (a.staleness_rule = 'none' OR a.base_version = t.version)) AS "pendingApprovals",
          (SELECT coalesce(jsonb_agg(t.id ORDER BY t.id), '[]') FROM visible_tickets t WHERE EXISTS (
            SELECT FROM actions WHERE project_id = p.id AND ticket_id = t.id
-             AND state = 'proposed' AND expires_at > statement_timestamp() AND base_version = t.version
+             AND state = 'proposed' AND expires_at > statement_timestamp() AND (staleness_rule = 'none' OR base_version = t.version)
          )) AS "pendingTicketIds",
          (SELECT max(approved_at) FROM actions WHERE project_id = p.id
            AND state IN ('approved', 'executing')) AS "lastInFlightApprovalAt"
@@ -126,7 +135,7 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
   project.get("/tickets/:ticketId", async (request, response) => {
     const { projectId } = response.locals.workflow;
     const { rows: [ticket] } = await pool.query(
-      `SELECT id, title, status, version FROM tickets WHERE project_id = $1 AND id = $2`,
+      `SELECT id, title, status, priority, version FROM tickets WHERE project_id = $1 AND id = $2`,
       [projectId, resourceId(request.params.ticketId)],
     );
     if (!ticket) throw new ApiError(404, "Ticket not found");
@@ -148,9 +157,9 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     if (principal.kind !== "person") throw scopeDenied();
     const ticketId = resourceId(request.params.ticketId);
     const { rows: [workflow] } = await pool.query(
-      `SELECT jsonb_build_object('id', t.id, 'title', t.title, 'status', t.status, 'version', t.version) AS ticket,
+      `SELECT jsonb_build_object('id', t.id, 'title', t.title, 'status', t.status, 'priority', t.priority, 'version', t.version) AS ticket,
               (SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p."createdAt" DESC, p.id DESC), '[]') FROM (
-                SELECT a.id, a.state AS status, a.payload, a.preview, a.payload_hash AS "payloadHash",
+                SELECT a.id, a.action_type AS "actionType", a.state AS status, a.payload, a.preview, a.payload_hash AS "payloadHash",
                        a.base_version AS "baseVersion", agent.name AS "proposerName",
                        to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
                        to_char(a.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "expiresAt",
@@ -160,11 +169,11 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
                          THEN 'pending' ELSE j.status END AS "jobStatus"
                 FROM actions a JOIN agents agent ON (agent.project_id, agent.id) = (a.project_id, a.proposed_by_agent_id)
                 LEFT JOIN jobs j ON j.action_id = a.id
-                WHERE a.project_id = t.project_id AND a.ticket_id = t.id AND a.action_type = 'set_status'
+                WHERE a.project_id = t.project_id AND a.ticket_id = t.id AND a.action_type = ANY($3::text[])
                 ORDER BY a.created_at DESC, a.id DESC LIMIT 10
               ) p) AS proposals
        FROM tickets t WHERE t.project_id = $1 AND t.id = $2`,
-      [projectId, ticketId],
+      [projectId, ticketId, supportedActions],
     );
     if (!workflow) throw new ApiError(404, "Ticket not found");
     const agent = demoEnabled && principal.demoProjectId === projectId
@@ -179,26 +188,40 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     const ticketId = resourceId(request.params.ticketId);
     const input = RunDemoAgentSchema.safeParse(request.body);
     if (!input.success) throw new ApiError(400, "Invalid ticket version");
-    const { expectedVersion: baseVersion } = input.data;
-    const agent = await findDemoAgent(pool, projectId);
+    const { expectedVersion: baseVersion, actionType } = input.data;
+    const agent = await findDemoAgent(pool, projectId, false, actionType);
     if (!agent) throw scopeDenied();
 
-    // One scripted proposal per ticket version, including concurrent requests and late retries.
+    const target = { ticketId, baseVersion };
+    const proposal: InternalProposal = actionType === "set_status"
+      ? { ...target, actionType, payload: { status: "in_progress" } }
+      : actionType === "set_priority"
+        ? { ...target, actionType, payload: { priority: "high" } }
+        : { ...target, actionType, payload: {
+          body: "Triage checklist: confirm the impact, gather reproduction details, and identify the next owner.",
+        } };
+    const keyPrefix = actionType === "set_status" ? "demo-status" : `demo-${actionType}`;
     const action = await ledger.proposeAction({
-      projectId, agentId: agent.id, idempotencyKey: `demo-status:${ticketId}:${baseVersion}`,
-      targetId: ticketId, baseVersion, actionType: "set_status",
-      payload: { status: "in_progress" }, preview: { status: { from: "open", to: "in_progress" } },
+      projectId, agentId: agent.id, idempotencyKey: `${keyPrefix}:${ticketId}:${baseVersion}`,
+      targetId: ticketId, baseVersion, actionType, payload: proposal.payload,
+      preview: previewChange(proposal, { status: "open", priority: "normal" }),
     }, async (client) => {
       await lockDemoSession(client, principal, projectId);
       if (!canApprove(await projectRole(client, projectId, principal.id, true)) ||
-          (await findDemoAgent(client, projectId, true))?.id !== agent.id) throw scopeDenied();
-      const { rows: [ticket] } = await client.query<{ status: string; version: number }>(
-        "SELECT status, version FROM tickets WHERE project_id = $1 AND id = $2 FOR UPDATE",
+          (await findDemoAgent(client, projectId, true, actionType))?.id !== agent.id) throw scopeDenied();
+      const { rows: [ticket] } = await client.query<{ status: string; priority: string; version: number }>(
+        "SELECT status, priority, version FROM tickets WHERE project_id = $1 AND id = $2 FOR UPDATE",
         [projectId, ticketId],
       );
       if (!ticket) throw new ApiError(404, "Ticket not found");
-      if (ticket.version === baseVersion && ticket.status !== "open") {
-        throw new ApiError(409, "The scripted agent can only run on an Open ticket.");
+      // Leave old-version retries to the ledger, which checks the original hash and base version.
+      if (ticket.version === baseVersion) {
+        if (actionType === "set_status" && ticket.status !== "open") {
+          throw new ApiError(409, "The scripted agent can only propose status changes on an Open ticket.");
+        }
+        if (actionType === "set_priority" && (ticket.status !== "in_progress" || ticket.priority !== "normal")) {
+          throw new ApiError(409, "The scripted agent can raise Normal priority on an In Progress ticket.");
+        }
       }
       await lockDemoSession(client, principal, projectId);
     });
@@ -211,13 +234,14 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
 
     const key = request.get("idempotency-key");
     if (!key || !/^[!-~]{1,128}$/.test(key)) throw new ApiError(400, "Invalid Idempotency-Key");
-    const proposal = ProposeStatusSchema.safeParse(request.body);
+    const proposal = ProposeInternalActionSchema.safeParse(request.body);
     if (!proposal.success) throw new ApiError(400, "Invalid proposal data");
     const { ticketId, baseVersion, actionType, payload } = proposal.data;
+    if (!principal.allowedActions.includes(actionType)) throw scopeDenied();
 
     // Retries reuse the original preview even after the worker changes the ticket.
-    const { rows: [ticket] } = await pool.query<{ status: string; version: number; originalPreview: JsonValue | null }>(
-      `SELECT t.status, t.version, a.preview AS "originalPreview"
+    const { rows: [ticket] } = await pool.query<{ status: string; priority: string; version: number; originalPreview: JsonValue | null }>(
+      `SELECT t.status, t.priority, t.version, a.preview AS "originalPreview"
        FROM tickets t LEFT JOIN actions a ON a.project_id = t.project_id AND a.ticket_id = t.id
           AND a.proposed_by_agent_id = $3 AND a.idempotency_key = $4
        WHERE t.project_id = $1 AND t.id = $2`,
@@ -227,12 +251,12 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     if (ticket.originalPreview === null && ticket.version !== baseVersion) {
       throw new LedgerConflict("stale_proposal", "Action is stale: target version has changed");
     }
-    const preview = ticket.originalPreview ?? { status: { from: ticket.status, to: payload.status } };
+    const preview = ticket.originalPreview ?? previewChange(proposal.data, ticket);
 
     const action = await ledger.proposeAction({
       projectId, agentId: principal.id, idempotencyKey: key, actionType,
       targetId: ticketId, baseVersion, payload, preview,
-    }, (client) => recheckProposalAgent(client, principal, projectId, demoEnabled));
+    }, (client) => recheckProposalAgent(client, principal, projectId, actionType, demoEnabled));
     response.location(`/projects/${projectId}/actions/${action.id}`).json(action);
   });
 
@@ -243,8 +267,8 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
               state AS status, payload, preview, payload_hash AS "payloadHash", base_version AS "baseVersion",
               result, result_version AS "resultVersion", created_at AS "createdAt", expires_at AS "expiresAt"
        FROM actions WHERE project_id = $1 AND id = $2
-         AND ($3::boolean OR action_type = 'set_status')`,
-      [projectId, resourceId(request.params.actionId), principal.kind === "person"],
+         AND ($3::text[] IS NULL OR action_type = ANY($3::text[]))`,
+      [projectId, resourceId(request.params.actionId), principal.kind === "agent" ? supportedActions.filter((type) => principal.allowedActions.includes(type)) : null],
     );
     if (!action) throw new ApiError(404, "Action not found");
     response.json(action);
@@ -284,10 +308,10 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
        LEFT JOIN agents agent ON agent.project_id = a.project_id AND agent.id::text = e.actor_id AND e.actor_type = 'agent'
        LEFT JOIN demo_workspaces demo ON demo.project_id = a.project_id
        WHERE a.project_id = $1 AND a.ticket_id = $2 AND e.id > $3
-         AND ($4::boolean OR a.action_type = 'set_status')
+         AND ($4::text[] IS NULL OR a.action_type = ANY($4::text[]))
        ORDER BY e.id ${recent ? "DESC" : "ASC"} LIMIT $5`,
       [projectId, ticketId, after.data,
-        principal.kind === "person", historyPageSize + 1],
+        principal.kind === "agent" ? supportedActions.filter((type) => principal.allowedActions.includes(type)) : null, historyPageSize + 1],
     );
     const page = events.slice(0, historyPageSize);
     if (recent) {

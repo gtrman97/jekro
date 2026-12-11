@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  ProposeInternalActionSchema,
   TicketStatusSchema,
   CreateTicketSchema,
 } from "@jekro/shared";
@@ -32,4 +33,19 @@ test("rejects an empty ticket title", () => {
   });
 
   assert.equal(result.success, false);
+});
+
+test("validates priority and preserves the exact bytes of a valid comment", () => {
+  const target = { ticketId: "4fc81b3e-5fa8-4ad8-8605-ece58666853b", baseVersion: 1 };
+  const priority = { ...target, actionType: "set_priority", payload: { priority: "urgent" } };
+  assert.deepEqual(ProposeInternalActionSchema.parse(priority), priority);
+  for (const payload of [{ priority: "critical" }, { priority: "high", status: "open" }]) {
+    assert.equal(ProposeInternalActionSchema.safeParse({ ...priority, payload }).success, false);
+  }
+
+  const comment = { ...target, actionType: "add_comment", payload: { body: "  First line\nSecond line 📝  " } };
+  assert.deepEqual(ProposeInternalActionSchema.parse(comment), comment);
+  for (const body of ["", " \n ", "x".repeat(2001), "null\u0000byte", "\uD800"]) {
+    assert.equal(ProposeInternalActionSchema.safeParse({ ...comment, payload: { body } }).success, false);
+  }
 });

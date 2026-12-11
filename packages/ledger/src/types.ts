@@ -82,7 +82,7 @@ export interface ActionDefinition {
   /** Check payload shape and values without side effects or database access. */
   validatePayload(payload: JsonValue): boolean;
   /** Apply the PostgreSQL effect and return its result using only the supplied transaction. */
-  execute(client: PoolClient, action: ProposedChange & { projectId: string }): Promise<InternalActionResult>;
+  execute(client: PoolClient, action: ProposedChange & { id: string; projectId: string }): Promise<InternalActionResult>;
 }
 
 export type TransactionAuthorization = (client: PoolClient) => Promise<void>;

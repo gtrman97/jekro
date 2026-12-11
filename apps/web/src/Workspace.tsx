@@ -1,3 +1,4 @@
+import type { InternalAction } from "@jekro/shared";
 import { useEffect, useRef, useState } from "react";
 import {
   Alert, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, Skeleton,
@@ -206,7 +207,7 @@ function TicketDetailRoute(props: TicketDetailProps) {
   return <TicketDetail key={`${props.session.projectId}/${ticketId}`} {...props} ticketId={ticketId} />;
 }
 
-type WorkflowCommand = { version: number } | { id: string; payloadHash: string };
+type WorkflowCommand = { version: number; actionType: InternalAction } | { id: string; payloadHash: string };
 
 function TicketDetail({ session, onExpired, mayApprove, disabled, ticketId }: TicketDetailProps & { ticketId: string }) {
   const client = useQueryClient();
@@ -224,7 +225,7 @@ function TicketDetail({ session, onExpired, mayApprove, disabled, ticketId }: Ti
   });
   const command = useMutation({
     mutationFn: (request: WorkflowCommand) => "version" in request
-      ? runDemoAgent(session, ticketId, request.version)
+      ? runDemoAgent(session, ticketId, request.version, request.actionType)
       : approveProposal(session, request.id, request.payloadHash),
     async onSettled() {
       try {
@@ -255,13 +256,14 @@ function TicketDetail({ session, onExpired, mayApprove, disabled, ticketId }: Ti
         <h1>{data.ticket.title}</h1>
         <dl>
           <div><dt>Status</dt><dd><Status status={data.ticket.status} /></dd></div>
+          <div><dt>Priority</dt><dd>{data.ticket.priority.charAt(0).toUpperCase() + data.ticket.priority.slice(1)}</dd></div>
           <div><dt>Version</dt><dd>{data.ticket.version}</dd></div>
         </dl>
       </section>
       <TicketAgentWorkflow workflow={data} mayApprove={mayApprove} disabled={disabled || workflow.isError}
         busy={command.isPending} running={command.isPending && !approval}
         approving={command.isPending ? approval?.id : undefined} staleId={staleId}
-        run={() => submit({ version: data.ticket.version })} approve={({ id, payloadHash }) => submit({ id, payloadHash })}
+        run={(actionType) => submit({ version: data.ticket.version, actionType })} approve={({ id, payloadHash }) => submit({ id, payloadHash })}
         refresh={() => void client.invalidateQueries({ queryKey: workspaceKey })} />
       <TicketActionHistory history={data.history} />
     </>}
