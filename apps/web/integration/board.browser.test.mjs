@@ -44,6 +44,7 @@ test("board movement, version conflicts, request failures and demo reset", async
   await page.reload();
   await inColumn("In Review", open);
   await navigate("Overview");
+  await page.getByRole("region", { name: "Ticket status summary" }).waitFor();
   assert.deepEqual(await page.locator(".metric strong").allTextContents(), ["2", "2", "3", "1"]);
   await navigate("Board");
   await card(open).getByRole("link").click();

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, CircularProgress } from "@mui/material";
+import { Alert, Button, CircularProgress, useMediaQuery } from "@mui/material";
 import ArrowForwardRounded from "@mui/icons-material/ArrowForwardRounded";
 import { AppearanceToggle } from "./AppearanceToggle.tsx";
 import { Brand } from "./Brand.tsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
+import { TypeAnimation } from "react-type-animation";
 import type { DemoSession } from "@jekro/shared";
 import { ApiError, demoAvailable, errorMessage, openDemo } from "./api.ts";
 import { restoreSession, saveSession } from "./session.ts";
@@ -69,15 +70,52 @@ export function App() {
   />;
 }
 
+const headlinePhrases = [
+  "with AI agents in the loop.",
+  "with humans in control.",
+  "with every action recorded.",
+  "with trust built in.",
+] as const;
+const [firstHeadlinePhrase] = headlinePhrases;
+const headlineSequence = headlinePhrases.flatMap((phrase) => [phrase, 2400, ""]);
+
 function Welcome({ expired, start, pending, error }: {
   expired: boolean; start: () => void; pending: boolean; error: Error | null;
 }) {
   const available = useQuery({ queryKey: ["demo-availability"], queryFn: demoAvailable });
+  const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)", { noSsr: true });
+  const [headlineCycle, setHeadlineCycle] = useState(0);
   return <div className="welcome">
     <header className="welcome-header"><Brand /><AppearanceToggle /></header>
     <main className="welcome-main">
       <section className="welcome-card" aria-labelledby="welcome-title">
-        <h1 id="welcome-title">Engineering work,<br />with agents in the loop.</h1>
+        <h1 id="welcome-title">
+          Engineering work,
+          <span className="sr-only"> {firstHeadlinePhrase}</span>
+          <span className="welcome-headline-phrase" aria-hidden="true">
+            {headlinePhrases.map((phrase) => (
+              <span className="welcome-headline-spacer" key={phrase}>{phrase}</span>
+            ))}
+            {reducedMotion ? <span>{firstHeadlinePhrase}</span> : (
+              <TypeAnimation
+                key={headlineCycle}
+                className="welcome-headline-typing"
+                sequence={[
+                  ...headlineSequence,
+                  firstHeadlinePhrase,
+                  // Restart only while mounted because the library does not cancel a running sequence.
+                  (element) => {
+                    if (element?.isConnected) setHeadlineCycle((cycle) => cycle + 1);
+                  },
+                ]}
+                preRenderFirstString
+                cursor={false}
+                speed={{ type: "keyStrokeDelayInMs", value: 55 }}
+                deletionSpeed={{ type: "keyStrokeDelayInMs", value: 34 }}
+              />
+            )}
+          </span>
+        </h1>
         <p>Explore Jekro with a private demo workspace, a sample engineering project, and tickets ready for review.</p>
         {expired && <Alert severity="info">Your session ended. Start a new demo to keep exploring.</Alert>}
         {error && <Alert severity="error">{errorMessage(error)}</Alert>}
