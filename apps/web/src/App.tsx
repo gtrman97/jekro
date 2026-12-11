@@ -74,7 +74,7 @@ const headlinePhrases = [
   "with AI agents in the loop.",
   "with humans in control.",
   "with every action recorded.",
-  "with trust built in.",
+  "from ticket to code.",
 ] as const;
 const [firstHeadlinePhrase] = headlinePhrases;
 const headlineSequence = headlinePhrases.flatMap((phrase) => [phrase, 2400, ""]);
@@ -116,7 +116,7 @@ function Welcome({ expired, start, pending, error }: {
             )}
           </span>
         </h1>
-        <p>Explore Jekro with a private demo workspace, a sample engineering project, and tickets ready for review.</p>
+        <p>A shared workspace designed for Humans and AI agents to tackle engineering tickets together.</p>
         {expired && <Alert severity="info">Your session ended. Start a new demo to keep exploring.</Alert>}
         {error && <Alert severity="error">{errorMessage(error)}</Alert>}
         {available.isError && <Alert severity="error" action={

@@ -6,7 +6,7 @@ const phrases = [
   "with AI agents in the loop.",
   "with humans in control.",
   "with every action recorded.",
-  "with trust built in.",
+  "from ticket to code.",
 ];
 const accessibleHeadline = `Engineering work, ${phrases[0]}`;
 const base = process.env.JEKRO_BROWSER_URL ?? "http://127.0.0.1:5173";
