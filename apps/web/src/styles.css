@@ -61,8 +61,9 @@ h1, h2, h3, p { margin: 0; }
 }
 @keyframes welcome-headline-blink { 50% { opacity: 0; } }
 @media (min-width: 1000px) {
-  /* Use the right gutter and tighter tracking to keep the longest phrase on one line. */
-  .welcome-headline-phrase { margin-inline-end: -54px; letter-spacing: -.075em; }
+  /* The hidden phrases size the card for the active system font before typing starts. */
+  .welcome-card { width: fit-content; min-width: 790px; max-width: 100%; }
+  .welcome-headline-phrase { margin-inline-end: -54px; padding-inline-end: .2em; letter-spacing: -.075em; }
 }
 .welcome-card > p { color: var(--muted); max-width: 50ch; line-height: 1.65; margin-top: 18px; }
 .welcome-card > .MuiButton-root { margin-top: 26px; padding-inline: 22px; }
