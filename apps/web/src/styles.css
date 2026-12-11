@@ -46,6 +46,24 @@ h1, h2, h3, p { margin: 0; }
   box-shadow: var(--mui-palette-jekro-welcomeShadow);
 }
 .welcome-card h1 { font-size: clamp(31px, 6vw, 60px); line-height: 1.08; letter-spacing: -.055em; }
+.welcome-headline-phrase { display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.welcome-headline-phrase > span { grid-area: 1 / 1; }
+.welcome-headline-spacer { visibility: hidden; }
+.welcome-headline-typing::after {
+  content: "";
+  position: absolute;
+  inline-size: 2px;
+  block-size: .78em;
+  margin-block-start: .15em;
+  margin-inline-start: .08em;
+  background: var(--mui-palette-jekro-tileText);
+  animation: welcome-headline-blink 1.1s step-end infinite;
+}
+@keyframes welcome-headline-blink { 50% { opacity: 0; } }
+@media (min-width: 1000px) {
+  /* Use the right gutter and tighter tracking to keep the longest phrase on one line. */
+  .welcome-headline-phrase { margin-inline-end: -54px; letter-spacing: -.075em; }
+}
 .welcome-card > p { color: var(--muted); max-width: 50ch; line-height: 1.65; margin-top: 18px; }
 .welcome-card > .MuiButton-root { margin-top: 26px; padding-inline: 22px; }
 .welcome-card > .welcome-note { font-size: .82rem; margin-top: 14px; }
