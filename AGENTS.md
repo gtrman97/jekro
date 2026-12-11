@@ -149,7 +149,7 @@ For every task provide a concise report:
 - **Reviewer decisions:** assumptions, deviations, unresolved questions and specific items requiring approval.
 - **Out of scope:** deferred work and follow-ups; do not implement them without authorization.
 
-## Mandatory Git Workflow and Human Review
+## 13. Mandatory Git Workflow and Human Review
 
 All repository changes must follow a branch-first development workflow. This requirement applies regardless of the size or complexity of the change.
 
