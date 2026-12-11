@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import test from "node:test";
+import { claimNextJob } from "@jekro/ledger";
 import { SignJWT } from "jose";
 import { Pool } from "pg";
 import { createApp } from "../src/server.ts";
@@ -210,6 +211,96 @@ test("authenticated project workflow through the ledger and real worker", async 
     await pool.query("UPDATE agent_keys SET revoked_at = clock_timestamp() WHERE agent_id = $1", [local.agentId]);
     await propose(401);
   });
+  await t.test("applies priority and append-only comments with independent staleness and atomic audit", async () => {
+    const fixtureIds = await fixture("Triage actions");
+    const reviewer = await member(fixtureIds.projectId, "manager");
+    const target = { ticketId: fixtureIds.ticketId, baseVersion: 1 };
+    const ticketUrl = `${fixtureIds.path}/tickets/${target.ticketId}`;
+    const priority = { ...target, actionType: "set_priority", payload: { priority: "high" } };
+    const comment = { ...target, actionType: "add_comment", payload: { body: "Confirm the customer impact." } };
+    const submit = (code, body, key, credential = fixtureIds.key) =>
+      propose(code, { body, key, credential, path: fixtureIds.path });
+    const action = (id) => `${fixtureIds.path}/actions/${id}`;
+    const review = (code, proposal, hash = proposal.payloadHash, credential = reviewer.jwt) =>
+      approve(code, credential, { payloadHash: hash }, action(proposal.id));
+    const grant = (actions) => pool.query("UPDATE agents SET allowed_action_types = $1 WHERE id = $2",
+      [actions, fixtureIds.agentId]);
+    for (const body of [priority, comment]) {
+      await submit(403, body, "ungranted");
+      await submit(403, body, "other-project", other.key);
+    }
+    await grant(["set_priority", "add_comment"]);
+    await submit(404, { ...comment, ticketId: other.ticketId }, "other-ticket");
+    await submit(400, { ...priority, payload: { priority: "invalid" } }, "invalid-priority");
+    await submit(400, { ...comment, payload: { body: "   " } }, "invalid-comment");
+
+    const [raised, duplicate] = await Promise.all([
+      submit(200, priority, "raise"), submit(200, priority, "raise"),
+    ]);
+    assert.deepEqual(raised, duplicate);
+    const alternative = await submit(200, { ...priority, payload: { priority: "urgent" } }, "alternative");
+    const competing = await submit(200, { ...priority, payload: { priority: "low" } }, "competing");
+    const note = await submit(200, comment, "note");
+    assert.deepEqual((await request(200, action(raised.id), { credential: reviewer.jwt })).preview,
+      { priority: { from: "normal", to: "high" } });
+    assert.deepEqual((await request(200, action(note.id), { credential: reviewer.jwt })).preview, comment.payload);
+    await review(403, raised, raised.payloadHash, outsider.jwt);
+    await review(409, raised, note.payloadHash);
+    await review(409, note, raised.payloadHash);
+    await grant(["set_priority"]);
+    await review(403, note);
+    await grant(["set_priority", "add_comment"]);
+    await review(200, raised);
+    await review(200, competing);
+    assert.equal(await runJob(pool, worker), true);
+    assert.equal(await runJob(pool, worker), true);
+    assert.equal((await request(200, action(competing.id), { credential: reviewer.jwt })).status, "failed");
+    assert.equal((await request(200, ticketUrl, { credential: reviewer.jwt })).priority, "high");
+    assert.equal((await submit(200, priority, "raise")).id, raised.id);
+    assert.equal((await review(409, alternative)).code, "stale_proposal");
+    await review(200, note);
+
+    // Fail after the comment insert so the real executor must roll back the effect and its audit record.
+    await pool.query(`
+      CREATE FUNCTION test_fail_comment_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.event_type = 'action_succeeded' THEN RAISE EXCEPTION 'test audit failure'; END IF;
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER test_fail_comment_audit BEFORE INSERT ON action_events
+      FOR EACH ROW EXECUTE FUNCTION test_fail_comment_audit()
+    `);
+    const job = await claimNextJob(pool);
+    assert.equal(job.action_id, note.id);
+    const execute = () => worker.executeAction(fixtureIds.projectId, job.id, job.lease_token);
+    try {
+      await assert.rejects(execute(), /test audit failure/);
+      assert.equal((await pool.query("SELECT 1 FROM ticket_comments WHERE action_id = $1", [note.id])).rowCount, 0);
+      assert.equal((await request(200, action(note.id), { credential: reviewer.jwt })).status, "approved");
+    } finally {
+      await pool.query("DROP TRIGGER test_fail_comment_audit ON action_events; DROP FUNCTION test_fail_comment_audit()");
+    }
+    const attempts = await Promise.allSettled([execute(), execute()]);
+    assert.equal(attempts.filter(({ status }) => status === "fulfilled").length, 1);
+    const comments = await pool.query("SELECT body FROM ticket_comments WHERE action_id = $1", [note.id]);
+    assert.deepEqual(comments.rows, [comment.payload]);
+    const ticket = await request(200, ticketUrl, { credential: reviewer.jwt });
+    assert.equal(ticket.version, 2);
+    const { events } = await request(200, `${ticketUrl}/history`, { credential: reviewer.jwt });
+    assert.deepEqual(events.filter(({ eventType }) => eventType === "action_succeeded")
+      .map(({ actionType, result }) => ({ actionType, result })), [
+      { actionType: "set_priority", result: priority.payload },
+      { actionType: "add_comment", result: { commentId: note.id, ...comment.payload } },
+    ]);
+
+    const revoked = await submit(200, { ...comment, baseVersion: 2 }, "revoked");
+    await review(200, revoked);
+    await grant(["set_priority"]);
+    assert.equal(await runJob(pool, worker), true);
+    assert.equal((await request(200, action(revoked.id), { credential: reviewer.jwt })).status, "failed");
+    assert.equal((await pool.query("SELECT 1 FROM ticket_comments WHERE action_id = $1", [revoked.id])).rowCount, 0);
+  });
+
   await t.test("only authorized people can update statuses and competing edits share a version fence", async () => {
     const target = await fixture("Human edits");
     const path = `${target.path}/tickets/${target.ticketId}/status`;

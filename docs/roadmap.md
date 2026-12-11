@@ -114,6 +114,11 @@ These remaining tasks are required before declaring the full M1 execution system
 The worker executes approved `set_status` actions, stores effect results,
 and handles fenced retries and dead letters. PostgreSQL integration tests
 cover concurrent claims, rollback, worker termination and recovery, and
-execution-time agent revocation and staleness. The [authenticated status-change workflow](authenticated-workflow.md) connects
+execution-time agent revocation and staleness. The [authenticated internal action workflow](authenticated-workflow.md) connects
 the API to the ledger and worker. Agent management and the browser demo
 remain part of the broader M1 slice.
+
+Scripted triage extends the implemented internal workflow with strict priority
+changes and append-only comments. The [browser demo](browser-demo.md#priority-and-triage-comment)
+shows separate approvals, background execution, and ticket history for each
+action. Policy auto-approval remains future work.

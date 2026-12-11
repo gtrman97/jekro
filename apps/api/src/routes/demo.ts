@@ -121,7 +121,7 @@ export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
       );
       await client.query(
         `INSERT INTO agents (project_id, name, allowed_action_types)
-         VALUES ($1, $2, ARRAY['set_status'])`, [projectId, demoAgentName],
+         VALUES ($1, $2, ARRAY['set_status', 'set_priority', 'add_comment'])`, [projectId, demoAgentName],
       );
       const { rows: [workspace] } = await client.query<{ expiration: number }>(
         `INSERT INTO demo_workspaces (project_id, reviewer_id, expires_at)

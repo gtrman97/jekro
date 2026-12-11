@@ -116,6 +116,13 @@ test("upgrades an earlier SQL schema, preserves rows, and skips applied migratio
       name: "Historical agent", is_active: true, allowed_action_types: [],
     });
 
+    const { rows: [triageTicket] } = await pool.query(
+      "SELECT priority, version FROM tickets WHERE id = $1", [ticket.id],
+    );
+    assert.deepEqual(triageTicket, { priority: "normal", version: upgraded.version });
+    await assert.rejects(pool.query("UPDATE tickets SET priority = 'invalid' WHERE id = $1", [ticket.id]),
+      { code: "23514" });
+
     const history = await pool.query("SELECT version, checksum FROM schema_migrations ORDER BY version");
     assert.deepEqual(history.rows.map(({ version }) => version), files.map((file) => file.slice(0, -4)));
     assert.ok(history.rows.every(({ checksum }) => /^[a-f0-9]{64}$/.test(checksum)));

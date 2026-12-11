@@ -79,7 +79,7 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
   assert.equal(one.mayApprove, true);
   assert.equal(one.pendingApprovals, 0);
   assert.equal(one.agents.length, 1);
-  assert.deepEqual(one.agents[0].allowedActions, ["set_status"]);
+  assert.deepEqual(one.agents[0].allowedActions, ["set_status", "set_priority", "add_comment"]);
   assert.ok(one.tickets.every((ticket) => !two.tickets.some(({ id }) => id === ticket.id)));
 
   const firstPath = `/projects/${first.projectId}`;

@@ -49,7 +49,7 @@ test("board movement, version conflicts, request failures and demo reset", async
   await navigate("Board");
   await card(open).getByRole("link").click();
   await page.getByRole("heading", { name: open }).waitFor();
-  assert.deepEqual(await page.locator(".ticket-detail dd").allTextContents(), ["In Review", "2"]);
+  assert.deepEqual(await page.locator(".ticket-detail dd").allTextContents(), ["In Review", "Normal", "2"]);
   await navigate("Tickets");
   await page.getByRole("link", { name: new RegExp(open) }).waitFor();
   await navigate("Board");

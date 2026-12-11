@@ -1,3 +1,4 @@
+import type { InternalAction } from "@jekro/shared";
 import {
   DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema, TicketSummarySchema,
 } from "@jekro/shared";
@@ -81,8 +82,8 @@ function postWorkflow(session: DemoSession, path: string, body: object) {
   });
 }
 
-export function runDemoAgent(session: DemoSession, ticketId: string, expectedVersion: number) {
-  return postWorkflow(session, `tickets/${encodeURIComponent(ticketId)}/run-demo-agent`, { expectedVersion });
+export function runDemoAgent(session: DemoSession, ticketId: string, expectedVersion: number, actionType: InternalAction) {
+  return postWorkflow(session, `tickets/${encodeURIComponent(ticketId)}/run-demo-agent`, { expectedVersion, actionType });
 }
 
 export function approveProposal(session: DemoSession, actionId: string, payloadHash: string) {

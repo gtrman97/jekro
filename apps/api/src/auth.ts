@@ -84,10 +84,10 @@ export function canUpdateTickets(role: Role | undefined) {
 }
 
 export async function recheckProposalAgent(
-  client: PoolClient, principal: AgentPrincipal, projectId: string, demoEnabled = false,
+  client: PoolClient, principal: AgentPrincipal, projectId: string, actionType: string, demoEnabled = false,
 ) {
   const agent = await agentForKey(client, principal.keyHash, demoEnabled, true);
-  if (agent?.id !== principal.id || agent.projectId !== projectId || !agent.allowedActions.includes("set_status")) {
+  if (agent?.id !== principal.id || agent.projectId !== projectId || !agent.allowedActions.includes(actionType)) {
     throw new ApiError(403, "Project access denied");
   }
 }

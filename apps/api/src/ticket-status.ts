@@ -22,7 +22,7 @@ export async function updateTicketStatus(
 
     // Approval and Class A execution coordinate with this operation through the ticket row.
     const { rows: [current] } = await client.query<TicketSummary>(
-      "SELECT id, title, status, version FROM tickets WHERE project_id = $1 AND id = $2 FOR UPDATE",
+      "SELECT id, title, status, priority, version FROM tickets WHERE project_id = $1 AND id = $2 FOR UPDATE",
       [projectId, ticketId],
     );
     if (!current) throw new ApiError(404, "Ticket not found");
@@ -33,7 +33,7 @@ export async function updateTicketStatus(
     if (current.status !== update.status) {
       const { rows: [changed] } = await client.query<TicketSummary>(
         `UPDATE tickets SET status = $3, version = version + 1
-         WHERE project_id = $1 AND id = $2 RETURNING id, title, status, version`,
+         WHERE project_id = $1 AND id = $2 RETURNING id, title, status, priority, version`,
         [projectId, ticketId, update.status],
       );
       if (!changed) throw new Error("Locked ticket was not updated");

@@ -27,12 +27,43 @@ export const SetStatusAction = {
   effectClass: "reversible",
 } as const;
 
-export const ProposeStatusSchema = z.strictObject({
-  actionType: z.literal("set_status"),
-  ticketId: z.uuid(),
-  baseVersion: z.number().int().min(1).max(2_147_483_647),
-  payload: SetTicketStatusPayloadSchema.strict(),
+export const TicketPrioritySchema = z.enum(["low", "normal", "high", "urgent"]);
+export const SetTicketPriorityPayloadSchema = z.strictObject({ priority: TicketPrioritySchema });
+export const AddTicketCommentPayloadSchema = z.strictObject({
+  body: z.string().min(1).max(2000).regex(/^[^\uD800-\uDFFF]*$/u)
+    .refine((body) => body.trim().length > 0 && !body.includes("\u0000")),
 });
+
+export const InternalActionSchema = z.enum(["set_status", "set_priority", "add_comment"]);
+export type InternalAction = z.infer<typeof InternalActionSchema>;
+
+export const internalActions = {
+  set_status: SetStatusAction,
+  set_priority: { staleness: "strict", effectClass: "reversible" },
+  add_comment: { staleness: "none", effectClass: "compensatable" },
+} as const;
+
+export const internalPayloads = {
+  set_status: SetTicketStatusPayloadSchema.strict(),
+  set_priority: SetTicketPriorityPayloadSchema,
+  add_comment: AddTicketCommentPayloadSchema,
+};
+
+const proposalTarget = {
+  ticketId: z.uuid(),
+  baseVersion: UpdateTicketStatusSchema.shape.expectedVersion,
+};
+
+export const ProposeStatusSchema = z.strictObject({
+  ...proposalTarget, actionType: z.literal("set_status"), payload: internalPayloads.set_status,
+});
+
+export const ProposeInternalActionSchema = z.discriminatedUnion("actionType", [
+  ProposeStatusSchema,
+  z.strictObject({ ...proposalTarget, actionType: z.literal("set_priority"), payload: internalPayloads.set_priority }),
+  z.strictObject({ ...proposalTarget, actionType: z.literal("add_comment"), payload: internalPayloads.add_comment }),
+]);
+export type InternalProposal = z.infer<typeof ProposeInternalActionSchema>;
 
 export const ApproveActionSchema = z.strictObject({
   payloadHash: z.string().regex(/^[0-9a-f]{64}$/),
@@ -54,6 +85,7 @@ export const TicketSummarySchema = z.object({
   id: ResourceIdSchema,
   title: z.string(),
   status: TicketStatusSchema,
+  priority: TicketPrioritySchema,
   version: z.number().int().positive(),
 });
 export type TicketSummary = z.infer<typeof TicketSummarySchema>;
@@ -78,6 +110,7 @@ export type ProjectOverview = z.infer<typeof ProjectOverviewSchema>;
 
 export const RunDemoAgentSchema = z.strictObject({
   expectedVersion: UpdateTicketStatusSchema.shape.expectedVersion,
+  actionType: InternalActionSchema.default("set_status"),
 });
 
 const actionStatus = z.enum([
@@ -85,23 +118,39 @@ const actionStatus = z.enum([
   "outcome_unknown", "needs_review", "compensating", "compensated",
 ]);
 
+const proposalSummary = z.object({
+  id: ResourceIdSchema,
+  proposerName: z.string(),
+  status: actionStatus,
+  payloadHash: ApproveActionSchema.shape.payloadHash,
+  baseVersion: z.number().int().positive(),
+  createdAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+  expired: z.boolean(),
+  approvedAt: z.iso.datetime().nullable(),
+  jobStatus: z.string().nullable(),
+});
+
 export const TicketAgentWorkflowSchema = z.object({
   ticket: TicketSummarySchema,
-  agent: z.object({ id: ResourceIdSchema, name: z.string() }).nullable(),
-  proposals: z.array(z.object({
-    id: ResourceIdSchema,
-    proposerName: z.string(),
-    status: actionStatus,
-    payload: SetTicketStatusPayloadSchema,
-    preview: z.object({ status: z.object({ from: TicketStatusSchema }) }),
-    payloadHash: ApproveActionSchema.shape.payloadHash,
-    baseVersion: z.number().int().positive(),
-    createdAt: z.iso.datetime(),
-    expiresAt: z.iso.datetime(),
-    expired: z.boolean(),
-    approvedAt: z.iso.datetime().nullable(),
-    jobStatus: z.string().nullable(),
-  })),
+  agent: z.object({ id: ResourceIdSchema, name: z.string(), allowedActions: z.array(z.string()) }).nullable(),
+  proposals: z.array(z.discriminatedUnion("actionType", [
+    proposalSummary.extend({
+      actionType: z.literal("set_status"),
+      payload: internalPayloads.set_status,
+      preview: z.object({ status: z.object({ from: TicketStatusSchema }) }),
+    }),
+    proposalSummary.extend({
+      actionType: z.literal("set_priority"),
+      payload: internalPayloads.set_priority,
+      preview: z.object({ priority: z.object({ from: TicketPrioritySchema, to: TicketPrioritySchema }) }),
+    }),
+    proposalSummary.extend({
+      actionType: z.literal("add_comment"),
+      payload: internalPayloads.add_comment,
+      preview: internalPayloads.add_comment,
+    }),
+  ])),
 });
 export type TicketAgentWorkflow = z.infer<typeof TicketAgentWorkflowSchema>;
 
@@ -114,6 +163,8 @@ export const RecentTicketHistorySchema = z.object({
     actorName: z.string().nullable(),
     actionType: z.string(),
     createdAt: z.iso.datetime(),
+    result: z.object({ status: TicketStatusSchema.optional(), priority: TicketPrioritySchema.optional(),
+      body: z.string().optional() }).nullable().optional(),
     details: z.object({ cause: z.string().optional() }).nullable(),
   })),
   hasMore: z.boolean(),
