@@ -149,4 +149,102 @@ For every task provide a concise report:
 - **Reviewer decisions:** assumptions, deviations, unresolved questions and specific items requiring approval.
 - **Out of scope:** deferred work and follow-ups; do not implement them without authorization.
 
+## Mandatory Git Workflow and Human Review
+
+All repository changes must follow a branch-first development workflow. This requirement applies regardless of the size or complexity of the change.
+
+There are no exceptions for documentation edits, cosmetic improvements, configuration changes, dependency updates, or single-word corrections.
+
+### 1. Pre-Implementation
+
+Before modifying any repository files:
+
+- Inspect the current branch and working tree using `git branch --show-current` and `git status`.
+- Preserve all existing uncommitted work.
+- Fetch the latest remote changes.
+- Ensure the local `main` branch is synchronized with `origin/main` through a safe, non-destructive workflow.
+- Create and check out a dedicated branch from the updated `main`.
+
+Use descriptive branch names with appropriate prefixes:
+
+- `feat/` — New features and enhancements.
+- `fix/` — Bug fixes.
+- `docs/` — Documentation changes.
+- `refactor/` — Code restructuring.
+- `chore/` — Maintenance, configuration, and dependency updates.
+- `test/` — Testing improvements.
+
+If the current repository state prevents this workflow from being completed safely, report the blocker before proceeding.
+
+### 2. Implementation
+
+- Follow existing architecture, coding standards, and repository conventions.
+- Keep changes narrowly scoped to the requested task.
+- Avoid unrelated modifications or unnecessary refactoring.
+- Preserve existing functionality unless explicitly instructed otherwise.
+- Perform all relevant testing, linting, type checking, and validation.
+
+### 3. Commit and Push
+
+After implementation and validation:
+
+- Review the Git diff for correctness and unintended changes.
+- Ensure unrelated changes, secrets, and sensitive files are not included.
+- Commit task-related changes using Conventional Commits.
+- Push the dedicated branch to the remote repository.
+
+### 4. Pull Request Creation
+
+Creating a pull request is a mandatory part of every implementation task.
+
+After pushing the branch:
+
+- Create an actual GitHub pull request targeting `main`.
+- Use a clear, descriptive pull request title.
+- Explain what changed and why.
+- Document testing and validation results.
+- Disclose known limitations, unresolved issues, and decisions made without explicit guidance.
+- Provide the direct GitHub pull request URL in the final response.
+
+Do not merely generate a suggested PR title or description. The pull request must actually be created.
+
+### 5. Human Review
+
+Once the pull request has been created:
+
+- Stop implementation work.
+- Report the completed changes and validation results.
+- Provide the branch name, commit hash, and pull request URL.
+- Await explicit human approval before merging.
+
+Never automatically merge a pull request.
+
+### Prohibited Actions
+
+- Implementing or committing changes directly on `main`.
+- Merging pull requests without explicit human approval.
+- Force-pushing without explicit authorization.
+- Discarding or overwriting existing uncommitted work.
+- Performing destructive Git operations without explicit authorization.
+- Including unrelated changes in a task's commit or pull request.
+- Claiming successful implementation, validation, or PR creation when it has not occurred.
+
+### Definition of Done
+
+A task is considered complete and ready for human review only when:
+
+- [ ] A dedicated branch has been created.
+- [ ] The requested changes have been implemented.
+- [ ] Relevant validation has passed.
+- [ ] The Git diff has been reviewed.
+- [ ] Changes have been committed using Conventional Commits.
+- [ ] The branch has been pushed to the remote repository.
+- [ ] An actual GitHub pull request has been created.
+- [ ] The pull request URL has been provided to the human reviewer.
+
+If any required step cannot be completed, explicitly report the blocker and identify which steps remain incomplete.
+
+Human approval is required before merging into `main`.
+
+This workflow is mandatory for every repository change, regardless of size.
 Use evidence, not claims of novelty, production readiness or guarantees that have not been demonstrated. Public repository content must contain only relevant engineering material. Never include personal information, confidential material, private planning notes or career strategy.
