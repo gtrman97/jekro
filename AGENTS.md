@@ -247,4 +247,15 @@ If any required step cannot be completed, explicitly report the blocker and iden
 Human approval is required before merging into `main`.
 
 This workflow is mandatory for every repository change, regardless of size.
+
+### 13.8. Engineering Autonomy and Decision-Making
+
+The mandatory Git workflow ensures traceability and human review, not intermediate approval of routine implementation decisions.
+
+- Resolve minor technical discrepancies autonomously. Current executable configuration and established repository conventions govern tooling; for example, use the existing npm workspaces and package-lock.json rather than a conflicting pnpm reference in a task prompt.
+- Select the lowest-risk implementation consistent with the requested scope, accepted ADRs, security invariants and existing code. Routine dependency installation within scope, naming, file placement and fixable test failures do not require intermediate confirmation.
+- Document assumptions, minor deviations and their rationale in the final report and pull request. Continue through validation, commit, push and actual PR creation without unnecessary approval requests. An implementation assignment authorizes the ordinary branch, commit, push and PR workflow in Section 13, subject to environment permissions.
+- Pause only for genuine blockers that cannot be safely resolved independently, including destructive operations, risk of losing existing work, consequential architectural or product scope changes, security-sensitive decisions or expanded permissions. Never bypass authorization, accepted ADRs, security invariants or required review.
+- Human approval remains mandatory before merging; routine implementation decisions are not merge approvals.
+
 Use evidence, not claims of novelty, production readiness or guarantees that have not been demonstrated. Public repository content must contain only relevant engineering material. Never include personal information, confidential material, private planning notes or career strategy.
