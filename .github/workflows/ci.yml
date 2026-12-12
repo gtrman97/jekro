@@ -64,6 +64,7 @@ jobs:
         run: |
           npm test
           npm run test:dev
+          npm run test:codex
 
       - name: Run PostgreSQL integration tests
         run: npm run test:integration
