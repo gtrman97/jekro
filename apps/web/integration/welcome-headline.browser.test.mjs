@@ -16,13 +16,23 @@ test("the demo headline cycles without moving the card or changing its accessibl
   const browser = await launchBrowser();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 880 }, colorScheme: "light" });
-  await page.clock.install();
+  // Freeze before navigation so setup time cannot consume the initial 2.4-second hold.
+  const start = new Date("2026-01-01T00:00:00Z");
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(new Date(start.getTime() + 60_000));
   await page.goto(base);
   const heading = page.getByRole("heading", { level: 1, name: accessibleHeadline, exact: true });
   const line = page.locator(animation);
   const card = page.locator(".welcome-card");
   const button = page.getByRole("button", { name: "Try Demo" });
   await button.waitFor();
+  // Flush the availability query notification before measuring the button with its final icon.
+  let elapsed = 0;
+  while (await button.isDisabled() && elapsed < 2000) {
+    await page.clock.runFor(16);
+    elapsed += 16;
+  }
+  assert.ok(await button.isEnabled());
   assert.equal(await line.textContent(), phrases[0]);
   const initialCard = await card.boundingBox();
   const initialButton = await button.boundingBox();
@@ -44,7 +54,7 @@ test("the demo headline cycles without moving the card or changing its accessibl
       Object.assign(event.detail, { values, resized });
     }, { once: true });
   }, animation);
-  await page.clock.runFor(2000);
+  await page.clock.runFor(2000 - elapsed);
   assert.equal(await line.textContent(), phrases[0]);
   await page.clock.runFor(18000);
 
