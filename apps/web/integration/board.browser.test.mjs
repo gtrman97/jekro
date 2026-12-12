@@ -67,6 +67,9 @@ test("board movement, version conflicts, request failures and demo reset", async
     await page.waitForFunction(() =>
       document.querySelector('[aria-live="assertive"]')?.textContent === "Done",
     );
+    // dnd-kit schedules keydown registration with a zero-delay timer during pickup.
+    // Queue behind that task even when the live region already reflects the column.
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)));
     await page.keyboard.press("ArrowLeft");
     await page.locator(".board-column.in_review[data-drop-target=true]").waitFor();
   }
