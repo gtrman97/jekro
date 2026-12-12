@@ -31,7 +31,7 @@ export async function run(client: Codex) {
   const repo = join(root, "repo");
   const file = join(repo, "percent.mjs");
   const git = (...args: string[]) => execFileSync("git", args, {
-    cwd: root, encoding: "utf8", env: {
+    cwd: root, stdio: "pipe", encoding: "utf8", env: {
       PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_AUTHOR_DATE: "2025-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2025-01-01T00:00:00Z",
     },
@@ -41,9 +41,16 @@ export async function run(client: Codex) {
   let baseline = "";
   let diff = "";
   let stage = "fixture";
+  function initialize(directory: string, phase: string) {
+    stage = phase + ": git init";
+    git("init", "-q", directory);
+    stage = phase + ": git symbolic-ref";
+    git("-C", directory, "symbolic-ref", "HEAD", "refs/heads/main");
+    stage = phase;
+  }
   const start = Date.now();
   try {
-    git("init", "-q", "-b", "main", "repo");
+    initialize(repo, "fixture");
     writeFileSync(file, original);
     git("-C", repo, "add", "percent.mjs");
     git("-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -71,7 +78,7 @@ export async function run(client: Codex) {
     const source = readFileSync(file, "utf8");
     if (source === original || !isAllowed(source)) throw new Error();
     // Reconstruct just the accepted file in a clean Git index.
-    git("init", "-q", "-b", "main");
+    initialize(root, "artifact");
     writeFileSync(join(root, "percent.mjs"), original);
     git("add", "percent.mjs");
     writeFileSync(join(root, "percent.mjs"), source);

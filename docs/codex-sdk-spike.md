@@ -6,6 +6,8 @@ Can a TypeScript caller collect and check a one-file repair? This experiment is 
 
 From the repository root on Node 24, run `npm ci` and `npm run test:codex`. CI runs only this offline path. The [official TypeScript SDK](https://github.com/openai/codex/tree/main/sdk/typescript) requires Node 18+ and wraps a platform-specific CLI over JSONL. The pinned 0.177.3 dev dependency adds a sizable native download. Node 24 runs these TypeScript files directly.
 
+The fixture uses Git with `-C` support (introduced in Git 1.8.5). Both temporary repositories use plain `git init` followed by `git symbolic-ref HEAD refs/heads/main`, so Git 2.28 and its `init -b` option are unnecessary. The compatibility test simulates an older CLI on the installed Git. The offline suite also passed on Linux with Git 2.27.0 and 2.56.1. For a `fixture` or `artifact` initialization failure, check the named Git operation and temporary directory permissions.
+
 Verified offline with the real SDK and a **stand-in CLI** via codexPathOverride. The tests check prompt delivery, sandbox arguments, streamed item and usage parsing, error suppression, a successful patch, incorrect and unchanged output, and rejection of unexpected code. No API key was available. No live model edit, authenticated response, sandbox enforcement, actual latency, token count or bill has been verified.
 
 Build with Docker BuildKit from a clean checkout. Only the listed inputs enter the build context. If npm requires a private CA, add `--secret id=npm_ca,src=/path/to/ca-bundle.crt` to docker build.
