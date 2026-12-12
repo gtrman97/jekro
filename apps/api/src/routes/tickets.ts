@@ -14,7 +14,7 @@ const createTicket: RequestHandler<Record<string, never>, unknown, unknown> = (
     throw new ApiError(400, "Invalid ticket data");
   }
 
-  // Ticket persistence belongs to a later milestone.
+  // Legacy unscoped requests cannot identify an authorized project.
   throw new ApiError(501, "Ticket creation not implemented");
 };
 

@@ -1,8 +1,8 @@
 import type { InternalAction } from "@jekro/shared";
 import {
-  DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema, TicketSummarySchema,
+  TicketDetailSchema, DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema, TicketSummarySchema,
 } from "@jekro/shared";
-import type { DemoSession, UpdateTicketStatus } from "@jekro/shared";
+import type { CreateTicket, DemoSession, EditTicket, UpdateTicketStatus } from "@jekro/shared";
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) {
@@ -88,4 +88,15 @@ export function runDemoAgent(session: DemoSession, ticketId: string, expectedVer
 
 export function approveProposal(session: DemoSession, actionId: string, payloadHash: string) {
   return postWorkflow(session, `actions/${encodeURIComponent(actionId)}/approve`, { payloadHash });
+}
+
+export async function saveTicket(session: DemoSession, fields: CreateTicket | EditTicket, id?: string) {
+  return TicketDetailSchema.parse(await json(
+    `/projects/${session.projectId}/tickets${id ? `/${encodeURIComponent(id)}` : ""}`,
+    {
+      method: id ? "PUT" : "POST",
+      headers: { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(fields),
+    },
+  ));
 }

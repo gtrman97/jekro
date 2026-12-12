@@ -130,3 +130,61 @@ test("board movement, version conflicts, request failures and demo reset", async
   assert.notEqual(replaced, session.projectId);
   assert.deepEqual(await page.locator(".board-column .MuiChip-label").allTextContents(), ["3", "2", "2", "1"]);
 });
+
+test("create, edit and resolve stale requirements from the workspace", async (t) => {
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const navigate = (name) => page.getByRole("navigation").getByRole("link", { name }).click();
+  const form = page.getByRole("dialog");
+  await page.goto(process.env.JEKRO_BROWSER_URL ?? "http://127.0.0.1:5173");
+  await button("Try Demo").click();
+  await button("Create ticket").click();
+  const create = form.getByRole("button", { name: "Create ticket" });
+  await create.click();
+  await form.getByText("Check the highlighted fields.").waitFor();
+  await form.getByLabel("Title").fill("Restore access");
+  await form.getByLabel("Description").fill("Fix sign-in");
+  await form.getByLabel("Acceptance criteria").fill("Login succeeds");
+  await form.getByLabel("Priority").selectOption("high");
+  await create.click();
+  await page.getByRole("heading", { name: "Restore access" }).waitFor();
+  await navigate("Board");
+  await page.getByRole("region", { name: "Open", exact: true }).getByRole("link", { name: "Restore access" }).click();
+  await button("Edit ticket").click();
+  await form.getByLabel("Title").fill("Verify access");
+  await form.getByLabel("Description").fill("Check Safari");
+  await form.getByLabel("Acceptance criteria").fill("Session persists");
+  await form.getByLabel("Status").selectOption("done");
+  await form.getByLabel("Priority").selectOption("urgent");
+  await button("Save changes").click();
+  await page.getByText("Ticket updated").waitFor();
+  await page.reload();
+  await page.getByRole("heading", { name: "Verify access" }).waitFor();
+  await page.getByText("Check Safari").waitFor();
+  await page.getByText("Session persists").waitFor();
+  assert.deepEqual(await page.locator(".ticket-detail dd").allTextContents(), ["Done", "Urgent", "2"]);
+  await navigate("Overview");
+  await page.getByRole("link", { name: /Verify access/ }).waitFor();
+  assert.deepEqual(await page.locator(".metric strong").allTextContents(), ["3", "2", "2", "2"]);
+  await navigate("Board");
+  await page.getByRole("region", { name: "Done", exact: true }).getByRole("link", { name: "Verify access" }).click();
+  await button("Edit ticket").click();
+  await form.getByLabel("Title").fill("Unsent draft");
+  assert.equal(await page.evaluate(async () => {
+    const { token, projectId } = JSON.parse(sessionStorage.getItem("jekro-demo-session"));
+    const id = location.pathname.split("/").pop();
+    const response = await fetch(`/api/projects/${projectId}/tickets/${id}/status`, {
+      method: "PATCH", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "open", expectedVersion: 2 }),
+    });
+    return response.status;
+  }), 200);
+  await button("Save changes").click();
+  await form.getByText(/This ticket changed/).waitFor();
+  assert.equal(await form.getByLabel("Title").inputValue(), "Unsent draft");
+  await button("Cancel").click();
+  await button("Edit ticket").click();
+  assert.equal(await form.getByLabel("Status").inputValue(), "open");
+});

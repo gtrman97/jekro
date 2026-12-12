@@ -25,6 +25,22 @@ Set the JWT secret and demo flag in the API terminal. The worker needs the
 database URL. If the API port differs from 3000, set `JEKRO_API_TARGET` in
 the Vite terminal.
 
+## Engineering tickets
+
+1. Choose **Create ticket**. Enter “Restore access”, “Fix Safari login” and
+   “Session persists on reload” in the three text fields. Select High priority,
+   keep Open and submit. Check version 1 in the resulting detail view.
+2. Choose **Board**, find Restore access under Open and open the card.
+   Select **Edit ticket**, revise the description and criteria, choose Urgent
+   and In Review, and save. Reload. Confirm version 2 and the revised fields.
+3. Check **Tickets**, **Board** and **Overview**. A fresh demo now has three
+   In Review tickets. Duplicate the detail tab to copy the demo session.
+4. Open the editor in both tabs. Save a change in one, then submit a different
+   change in the other. The second tab keeps the draft and explains the conflict.
+   Copy needed text, cancel and reopen to see the saved version.
+5. On another Open ticket, follow the agent flow below. To test staleness,
+   edit only the description before approval and check that the proposal is stale.
+
 ## Governed status change
 
 1. Open **Board**, select a ticket in **Open**, and select **Run Agent**.
@@ -168,8 +184,8 @@ an added `/api` prefix at its origin.
 | `GET /demo` | `200 {"enabled":true}` when enabled. |
 | `POST /demo/session` | `201 {token, projectId, expiresAt}` for a new session. |
 | `POST /demo/reset` | Same response as provisioning. Requires the current demo Bearer token. |
-| `GET /projects/:projectId` | Human membership required. Returns project ID and name, up to 100 tickets sorted by title and ID, all ticket counts by status, up to 100 active agents with grants, pending approval count, `mayApprove` and `mayUpdateTickets`. Zero-count statuses may be absent. |
-| `GET /projects/:projectId/tickets/:ticketId` | Existing project-scoped ticket detail contract. |
+| `GET /projects/:projectId` | Human membership required. Returns project ID and name, the newest 100 tickets sorted for display by title and ID, all ticket counts by status, up to 100 active agents with grants, pending approval count, `mayApprove` and `mayUpdateTickets`. Zero-count statuses may be absent. |
+| `GET /projects/:projectId/tickets/:ticketId` | Includes description and acceptance criteria. See [ticket writes](authenticated-workflow.md#human-ticket-writes). |
 | `GET /projects/:projectId/tickets/:ticketId/agent-workflow` | Human project membership required. Returns a ticket snapshot, the active demo agent when available, and up to 10 newest internal proposals with their persisted payload, preview, hash, state, expiry, and job status. |
 | `POST /projects/:projectId/tickets/:ticketId/run-demo-agent` | Requires an active demo reviewer with approval access and JSON `{"expectedVersion":1}`. Optional `actionType` defaults to `set_status` and also accepts `set_priority` and `add_comment`. Returns the ledger proposal and its Location. |
 | `POST /projects/:projectId/actions/:actionId/approve` | Existing hash-bound approval with JSON `{"payloadHash":"…"}`. Approval and job enqueue commit together. |
