@@ -21,8 +21,9 @@ trailing slash. It also answers `OPTIONS` for known routes.
 up to 100 KiB. Missing or unsupported media types return 415, and oversized
 JSON bodies return 413. Malformed JSON returns 400 with `Invalid JSON request`.
 JSON that fails validation against `@jekro/shared` returns 400 with
-`Invalid ticket data`. Valid input returns 501 while ticket creation is
-pending. API errors use the JSON `{ "error": "…" }` envelope.
+`Invalid ticket data`. This legacy unscoped route returns 501 for valid input.
+Use [project-scoped ticket writes](docs/authenticated-workflow.md#human-ticket-writes)
+to create and edit tickets. API errors use the JSON `{ "error": "…" }` envelope.
 
 ## Database verification
 

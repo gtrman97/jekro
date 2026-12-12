@@ -3,14 +3,14 @@ import { DefaultLedgerService, LedgerConflict } from "@jekro/ledger";
 import type { JsonValue } from "@jekro/ledger";
 import {
   ApproveActionSchema, HistoryCursorSchema, InternalActionSchema, ProposeInternalActionSchema, ResourceIdSchema,
-  RunDemoAgentSchema, UpdateTicketStatusSchema, internalActions, internalPayloads,
+  CreateTicketSchema, EditTicketSchema, TicketSummarySchema, RunDemoAgentSchema, UpdateTicketStatusSchema, internalActions, internalPayloads,
 } from "@jekro/shared";
 import type { InternalProposal, ProjectOverview } from "@jekro/shared";
 import type { Pool } from "pg";
 import { lockTicketVersionForApproval } from "../approval-target.ts";
 import { authenticate, canApprove, canUpdateTickets, lockDemoSession, projectRole, recheckProposalAgent } from "../auth.ts";
 import { findDemoAgent } from "../demo-agent.ts";
-import { updateTicketStatus } from "../ticket-status.ts";
+import { ticketColumns, writeTicket } from "../ticket-write.ts";
 import type { Principal } from "../auth.ts";
 import { ApiError } from "../middleware/errors.ts";
 import { jsonBody } from "../middleware/json.ts";
@@ -104,7 +104,7 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     const { rows: [workspace] } = await pool.query<Omit<ProjectOverview, "mayApprove" | "mayUpdateTickets">>(
       `WITH visible_tickets AS (
          SELECT id, title, status, priority, version FROM tickets WHERE project_id = $1
-         ORDER BY title, id LIMIT 100
+         ORDER BY created_at DESC, id LIMIT 100
        )
        SELECT p.id, p.name,
          (SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.title, t.id), '[]') FROM visible_tickets t) AS tickets,
@@ -135,11 +135,28 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
   project.get("/tickets/:ticketId", async (request, response) => {
     const { projectId } = response.locals.workflow;
     const { rows: [ticket] } = await pool.query(
-      `SELECT id, title, status, priority, version FROM tickets WHERE project_id = $1 AND id = $2`,
+      `SELECT ${ticketColumns} FROM tickets WHERE project_id = $1 AND id = $2`,
       [projectId, resourceId(request.params.ticketId)],
     );
     if (!ticket) throw new ApiError(404, "Ticket not found");
     response.json(ticket);
+  });
+
+  project.post("/tickets", ...jsonBody, async (request, response) => {
+    const { projectId, principal } = response.locals.workflow;
+    if (principal.kind !== "person") throw scopeDenied();
+    const input = CreateTicketSchema.safeParse(request.body);
+    if (!input.success) throw new ApiError(400, "Invalid ticket data");
+    response.status(201).json(await writeTicket(pool, projectId, principal, { create: input.data }));
+  });
+
+  project.put("/tickets/:ticketId", ...jsonBody, async (request, response) => {
+    const { projectId, principal, mayUpdateTickets } = response.locals.workflow;
+    if (principal.kind !== "person" || !mayUpdateTickets) throw scopeDenied();
+    const ticketId = resourceId(request.params.ticketId);
+    const input = EditTicketSchema.safeParse(request.body);
+    if (!input.success) throw new ApiError(400, "Invalid ticket update");
+    response.json(await writeTicket(pool, projectId, principal, { ticketId, update: input.data }));
   });
 
   project.patch("/tickets/:ticketId/status", ...jsonBody, async (request, response) => {
@@ -148,8 +165,8 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     const ticketId = resourceId(request.params.ticketId);
     const update = UpdateTicketStatusSchema.safeParse(request.body);
     if (!update.success) throw new ApiError(400, "Invalid ticket status update");
-    const ticket = await updateTicketStatus(pool, projectId, ticketId, principal, update.data);
-    response.json(ticket);
+    const ticket = await writeTicket(pool, projectId, principal, { ticketId, update: update.data });
+    response.json(TicketSummarySchema.parse(ticket));
   });
 
   project.get("/tickets/:ticketId/agent-workflow", async (request, response) => {
@@ -157,7 +174,8 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     if (principal.kind !== "person") throw scopeDenied();
     const ticketId = resourceId(request.params.ticketId);
     const { rows: [workflow] } = await pool.query(
-      `SELECT jsonb_build_object('id', t.id, 'title', t.title, 'status', t.status, 'priority', t.priority, 'version', t.version) AS ticket,
+      `SELECT jsonb_build_object('id', t.id, 'title', t.title, 'status', t.status, 'priority', t.priority, 'version', t.version,
+                'description', t.description, 'acceptanceCriteria', t.acceptance_criteria) AS ticket,
               (SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p."createdAt" DESC, p.id DESC), '[]') FROM (
                 SELECT a.id, a.action_type AS "actionType", a.state AS status, a.payload, a.preview, a.payload_hash AS "payloadHash",
                        a.base_version AS "baseVersion", agent.name AS "proposerName",

@@ -11,14 +11,14 @@ together. The worker applies the effect and records the result.
 ## HTTP contract
 
 All paths below are relative to `/projects/:projectId`. Use
-`Authorization: Bearer <credential>` and `Content-Type: application/json` for POST
+`Authorization: Bearer <credential>` and `Content-Type: application/json` for request
 bodies. Agents can read tickets with a supported grant. Their action and event reads
 are limited to their granted action types.
 
 | Method and path | Request and response |
 | --- | --- |
 | `GET /` | Human members only. Returns the project overview and dashboard counts. See the [browser demo contract](browser-demo.md#http-contracts). |
-| `GET /tickets/:ticketId` | Returns the ticket's ID, title, status, priority and version. |
+| `GET /tickets/:ticketId` | Returns the ticket's ID, title, description, acceptanceCriteria, status, priority and version. |
 | `POST /actions` | Agent only. Send an `Idempotency-Key` header (1–128 visible ASCII characters) and `{"actionType":"set_status","ticketId":"…","baseVersion":1,"payload":{"status":"in_progress"}}`. Returns the action ID, state, payload hash, base version and timestamps, with a `Location` header. Repeat the same body and key to retrieve the original action even after execution. |
 | `GET /actions/:actionId` | Returns the stored payload, preview, payload hash, base version, proposer ID, state and execution result. The preview has the shape `{"status":{"from":"open","to":"in_progress"}}`. |
 | `POST /actions/:actionId/approve` | Admin or Manager only. Send `{"payloadHash":"…"}` using the reviewed action's hash. Returns the approved action. A repeated approval returns 409 and creates no additional job. |
@@ -125,3 +125,53 @@ bytes in unpadded base64url with a `jekro_` prefix. Store the SHA-256 digest of
 the full credential. Set `agent_keys.revoked_at` to revoke future API calls,
 or remove the agent's grant or deactivate the agent to prevent queued effects
 at the worker's authorization check.
+
+## Human ticket writes
+
+Use JSON under `/projects/:projectId`. All four human roles can
+`POST /tickets` for a 201 detail response. Only title is required. The other
+fields default to empty text, Normal and Open. Admins, Managers and Developers
+can `PUT /tickets/:ticketId` with all five editable fields and the version
+they read. A successful PUT returns 200 and the current detail. Example PUT body
+
+```json
+{
+  "title": "Restore access",
+  "description": "Safari discards the session after sign-in.",
+  "acceptanceCriteria": "Login succeeds.\nRefresh preserves the session.",
+  "priority": "high",
+  "status": "in_review",
+  "expectedVersion": 1
+}
+```
+
+Text is trimmed. Title requires 1–200 UTF-16 code units, description allows
+8,000 and criteria 4,000. Priorities are low, normal, high and urgent.
+Statuses are open, in_progress, in_review and done. Unknown keys and invalid
+values return 400. Missing credentials return 401. Agent writes and insufficient
+access return 403. Within an authorized project, missing and foreign tickets
+return 404. A stale version returns 409 even for an otherwise unchanged edit.
+
+The transaction locks membership and the scoped ticket before comparing versions.
+A change increments the version once, including a requirements-only edit.
+This invalidates strict proposals at approval or execution. Pending append-only
+comments retain their existing semantics. As with board moves, human edits use
+ticket versions. The agent history records ledger events only.
+
+### Rollout and future task input
+
+Run `node apps/api/scripts/migrate.mjs` against the intended DATABASE_URL
+before deploying the API, then deploy the web client. Migration 0012 adds
+two non-null text columns with empty defaults and length checks. Allow for
+an exclusive table lock while PostgreSQL checks existing rows. Existing IDs,
+creation times, versions and action references stay intact. On application
+rollback retain the columns to preserve new data. A failed migration rolls
+back transactionally. Correct the cause and rerun the migration command.
+
+Plain multiline criteria keep ordering and line breaks without separate
+checklist identities or completion state. A future runner can snapshot
+`{projectId, ticketId, version, title, description, acceptanceCriteria}` from
+an authorized read, bind review to that snapshot and recheck the version
+before dispatch. Pass text as untrusted JSON data to the SDK. Keep repository
+selection, credentials, tools, sandbox limits and approval policy under
+independent server control. Ticket content cannot grant capabilities.

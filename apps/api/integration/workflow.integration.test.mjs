@@ -258,6 +258,12 @@ test("authenticated project workflow through the ledger and real worker", async 
     assert.equal((await request(200, ticketUrl, { credential: reviewer.jwt })).priority, "high");
     assert.equal((await submit(200, priority, "raise")).id, raised.id);
     assert.equal((await review(409, alternative)).code, "stale_proposal");
+    const pending = await submit(200, { ...priority, baseVersion: 2 }, "before-edit");
+    await request(200, ticketUrl, { credential: reviewer.jwt, method: "PUT", body: {
+      expectedVersion: 2, title: "Clarify scope", description: "Check logs", acceptanceCriteria: "Logs verified",
+      status: "open", priority: "high",
+    } });
+    assert.equal((await review(409, pending)).code, "stale_proposal");
     await review(200, note);
 
     // Fail after the comment insert so the real executor must roll back the effect and its audit record.
@@ -285,7 +291,7 @@ test("authenticated project workflow through the ledger and real worker", async 
     const comments = await pool.query("SELECT body FROM ticket_comments WHERE action_id = $1", [note.id]);
     assert.deepEqual(comments.rows, [comment.payload]);
     const ticket = await request(200, ticketUrl, { credential: reviewer.jwt });
-    assert.equal(ticket.version, 2);
+    assert.equal(ticket.version, 3);
     const { events } = await request(200, `${ticketUrl}/history`, { credential: reviewer.jwt });
     assert.deepEqual(events.filter(({ eventType }) => eventType === "action_succeeded")
       .map(({ actionType, result }) => ({ actionType, result })), [
@@ -293,7 +299,7 @@ test("authenticated project workflow through the ledger and real worker", async 
       { actionType: "add_comment", result: { commentId: note.id, ...comment.payload } },
     ]);
 
-    const revoked = await submit(200, { ...comment, baseVersion: 2 }, "revoked");
+    const revoked = await submit(200, { ...comment, baseVersion: 3 }, "revoked");
     await review(200, revoked);
     await grant(["set_priority"]);
     assert.equal(await runJob(pool, worker), true);
@@ -352,4 +358,40 @@ test("authenticated project workflow through the ledger and real worker", async 
     assert.equal((await request(200, target.path, { credential: submitter.jwt })).mayUpdateTickets, false);
   });
 
+  await t.test("project members create tickets and only one authorized edit wins", async () => {
+    const project = await fixture("Requirements");
+    const reporter = await member(project.projectId, "submitter");
+    const editor = await member(project.projectId, "developer");
+    const path = project.path + "/tickets";
+    const fields = { title: "Fix login", description: "Safari regression", acceptanceCriteria: "Sign in succeeds",
+      priority: "high", status: "open" };
+    const create = (status, credential, body = fields) => request(status, path, { credential, body, method: "POST" });
+    await create(401);
+    for (const credential of [project.key, other.key, outsider.jwt]) await create(403, credential);
+    for (const invalid of [{ title: " " }, { title: "x".repeat(201) }, { description: "x".repeat(8001) },
+      { acceptanceCriteria: "x".repeat(4001) }, { priority: "critical" }, { projectId: other.projectId },
+      { version: 20 }, { description: "\0" }]) {
+      await create(400, reporter.jwt, { ...fields, ...invalid });
+    }
+    const created = await create(201, reporter.jwt);
+    assert.deepEqual(created, { ...fields, id: created.id, version: 1 });
+    const url = path + "/" + created.id;
+    const edit = { ...fields, expectedVersion: 1, description: "Updated", priority: "urgent", status: "in_review" };
+    const put = (status, credential, body = edit, dest = url) => request(status, dest, { credential, body, method: "PUT" });
+    for (const credential of [project.key, other.key, reporter.jwt, outsider.jwt]) await put(403, credential);
+    for (const id of [randomUUID(), other.ticketId]) await put(404, editor.jwt, edit, path + "/" + id);
+    await put(400, editor.jwt, { ...edit, id: other.ticketId });
+    await put(400, editor.jwt, fields);
+    const results = await Promise.all(["A", "B"].map((title) =>
+      fetch(`http://127.0.0.1:${server.address().port}${url}`, {
+        method: "PUT", headers: { Authorization: `Bearer ${editor.jwt}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ ...edit, title }),
+      })));
+    assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+    const winner = await results.find((r) => r.ok).json();
+    assert.equal(winner.version, 2);
+    await put(409, editor.jwt);
+    assert.deepEqual(await request(200, url, { credential: reporter.jwt }), winner);
+    assert.deepEqual(await put(200, editor.jwt, { ...edit, title: winner.title, expectedVersion: 2 }), winner);
+  });
 });

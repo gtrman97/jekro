@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import test from "node:test";
-import { DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema } from "@jekro/shared";
+import { TicketSummarySchema, DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema } from "@jekro/shared";
 import { decodeJwt, SignJWT } from "jose";
 import { Pool } from "pg";
 import { createWorkerLedger, runJob } from "../../worker/src/run-job.ts";
@@ -136,7 +136,9 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
   assert.equal(action.status, "proposed");
   const readTicket = async () =>
     (await request(200, `${firstPath}/tickets/${openTicket.id}`, { token: first.token })).data;
-  assert.deepEqual(await readTicket(), openTicket);
+  const original = await readTicket();
+  assert.ok(original.description && original.acceptanceCriteria);
+  assert.deepEqual(original, { ...openTicket, description: original.description, acceptanceCriteria: original.acceptanceCriteria });
   await request(403, statusPath, { ...patch, token: key });
   const { data: updated } = await request(200, statusPath, patch);
   assert.deepEqual(updated, { ...openTicket, status: "in_review", version: openTicket.version + 1 });
@@ -152,7 +154,7 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
   assert.equal(stale.code, "stale_proposal");
   assert.equal((await pool.query("SELECT 1 FROM jobs WHERE action_id = $1", [action.id])).rowCount, 0);
   assert.equal(await runJob(pool, createWorkerLedger(pool)), false);
-  assert.deepEqual(await readTicket(), updated);
+  assert.deepEqual(await readTicket(), { ...original, ...updated });
 
   await t.test("browser invocation, persisted review and exactly one worker effect", async () => {
     const [target, executionStale] = one.tickets.filter((ticket) => ticket.status === "open" && ticket.id !== openTicket.id);
@@ -187,7 +189,8 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
     );
     assert.deepEqual(retried, created);
     const { ticket, proposals, agent } = await getWorkflow();
-    assert.deepEqual(ticket, target);
+    const detail = (await request(200, ticketPath(target.id), { token: first.token })).data;
+    assert.deepEqual(ticket, detail);
     assert.equal(agent.id, one.agents[0].id);
     assert.equal(proposals.length, 1);
     assert.deepEqual(proposals[0].preview, { status: { from: "open" } });
@@ -210,7 +213,7 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
     const queued = await getWorkflow();
     assert.equal(queued.proposals[0].status, "approved");
     assert.equal(queued.proposals[0].jobStatus, "pending");
-    assert.deepEqual(queued.ticket, target);
+    assert.deepEqual(queued.ticket, detail);
     assert.equal((await pool.query("SELECT 1 FROM jobs WHERE action_id = $1", [created.id])).rowCount, 1);
 
     const worker = createWorkerLedger(pool);
@@ -218,7 +221,7 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
     assert.equal(await runJob(pool, worker), false);
     const executed = await getWorkflow();
     assert.equal(executed.proposals[0].status, "succeeded");
-    assert.deepEqual(executed.ticket, { ...target, version: target.version + 1, status: "in_progress" });
+    assert.deepEqual(executed.ticket, { ...detail, version: target.version + 1, status: "in_progress" });
     assert.equal((await request(200, runPath(target.id), invoke)).data.id, created.id);
     const history = RecentTicketHistorySchema.parse(
       (await request(200, `${ticketPath(target.id)}/history?recent=true`, { token: first.token })).data,
@@ -238,7 +241,8 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
     assert.equal(await runJob(pool, worker), true);
     const { data: failed } = await request(200, `${firstPath}/actions/${staleAtExecution.id}`, { token: first.token });
     assert.equal(failed.status, "failed");
-    assert.deepEqual((await request(200, ticketPath(executionStale.id), { token: first.token })).data, newer);
+    const refreshed = (await request(200, ticketPath(executionStale.id), { token: first.token })).data;
+    assert.deepEqual(TicketSummarySchema.parse(refreshed), newer);
   });
 
   const { data: replacement } = await request(201, "/demo/reset", { ...post, token: first.token });

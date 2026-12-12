@@ -42,12 +42,15 @@ const overview = await request(project);
 const original = overview.tickets.find(({ status }) => status === "open");
 assert.ok(original);
 const ticket = `${project}/tickets/${original.id}`;
+const detail = await request(ticket);
+assert.ok(detail.description && detail.acceptanceCriteria);
+assert.deepEqual(detail, { ...original, description: detail.description, acceptanceCriteria: detail.acceptanceCriteria });
 const proposal = await request(`${ticket}/run-demo-agent`, 200, { expectedVersion: original.version });
 await request(`${project}/actions/${proposal.id}/approve`, 200, { payloadHash: proposal.payloadHash });
 await waitFor(async () => (await request(`${project}/actions/${proposal.id}`)).status === "succeeded", "worker execution");
 
 async function assertEffect() {
-  assert.deepEqual(await request(ticket), { ...original, status: "in_progress", version: original.version + 1 });
+  assert.deepEqual(await request(ticket), { ...detail, status: "in_progress", version: original.version + 1 });
   const workflow = await request(`${ticket}/agent-workflow`);
   assert.equal(workflow.proposals.find(({ id }) => id === proposal.id)?.jobStatus, "completed");
 }

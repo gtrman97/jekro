@@ -9,15 +9,15 @@ import { demoConfig } from "../demo-config.ts";
 import { demoAgentName } from "../demo-agent.ts";
 import type { WorkflowConfig } from "./workflow.ts";
 
-const demoTickets: ReadonlyArray<readonly [string, TicketStatus]> = [
-  ["Add a retry budget to webhook delivery", "open"],
-  ["Document the database restore runbook", "open"],
-  ["Expose queue depth on the health dashboard", "open"],
-  ["Instrument background job latency", "in_progress"],
-  ["Validate request IDs at the API boundary", "in_progress"],
-  ["Review the PostgreSQL connection pool settings", "in_review"],
-  ["Add a smoke test for deployment rollbacks", "in_review"],
-  ["Standardize error responses across the API", "done"],
+const demoTickets: ReadonlyArray<readonly [string, TicketStatus, string, string]> = [
+  ["Add a retry budget to webhook delivery", "open", "Bound delivery attempts when downstream services time out.", "Stop after five attempts. Record the final failure."],
+  ["Document the database restore runbook", "open", "Walk through restoring a nightly backup into an empty cluster.", "Verify row counts and run a read-only smoke query."],
+  ["Expose queue depth on the health dashboard", "open", "Show waiting jobs separately from running jobs.", "Refresh each minute and show zero for an empty queue."],
+  ["Instrument background job latency", "in_progress", "Measure time between enqueue and claim.", "Report p50 and p95 without job IDs."],
+  ["Validate request IDs at the API boundary", "in_progress", "Prevent malformed correlation IDs from reaching logs.", "Replace invalid IDs and echo the replacement in the response."],
+  ["Review the PostgreSQL connection pool settings", "in_review", "Check pool capacity under concurrent worker load.", "Reserve ten connections for maintenance."],
+  ["Add a smoke test for deployment rollbacks", "in_review", "Exercise rollback in staging after a failed release.", "Verify the previous build serves the readiness endpoint."],
+  ["Standardize error responses across the API", "done", "Align validation failures across project routes.", "Return a consistent JSON error without stack traces."],
 ];
 
 export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
@@ -115,9 +115,10 @@ export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
         [projectId, reviewerId],
       );
       await client.query(
-        `INSERT INTO tickets (project_id, title, status)
-         SELECT $1, title, status FROM unnest($2::text[], $3::text[]) AS seed(title, status)`,
-        [projectId, demoTickets.map(([title]) => title), demoTickets.map(([, status]) => status)],
+        `INSERT INTO tickets (project_id, title, status, description, acceptance_criteria)
+         SELECT $1, * FROM unnest($2::text[], $3::text[], $4::text[], $5::text[])`,
+        [projectId, demoTickets.map(([title]) => title), demoTickets.map(([, status]) => status),
+          demoTickets.map((row) => row[2]), demoTickets.map((row) => row[3])],
       );
       await client.query(
         `INSERT INTO agents (project_id, name, allowed_action_types)

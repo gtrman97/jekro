@@ -308,3 +308,7 @@ h1, h2, h3, p { margin: 0; }
   background: var(--mui-palette-jekro-approvalSurface);
   color: var(--mui-palette-jekro-tileText);
 }
+
+.ticket-tools { display: flex; justify-content: flex-end; margin-bottom: 12px; }
+.ticket-detail p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+.ticket-detail h2 { font-size: 1rem; margin-top: 20px; }

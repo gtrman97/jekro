@@ -104,7 +104,7 @@ test("upgrades an earlier SQL schema, preserves rows, and skips applied migratio
       { code: "23514" },
     );
 
-    for (const file of files.slice(5)) {
+    for (const file of files.slice(5, 11)) {
       await copyFile(new URL(file, sourceMigrations), join(migrations, file));
     }
     migrate();
@@ -123,6 +123,14 @@ test("upgrades an earlier SQL schema, preserves rows, and skips applied migratio
     await assert.rejects(pool.query("UPDATE tickets SET priority = 'invalid' WHERE id = $1", [ticket.id]),
       { code: "23514" });
 
+    for (const file of files.slice(11)) {
+      await copyFile(new URL(file, sourceMigrations), join(migrations, file));
+    }
+    migrate();
+    const preserved = await pool.query(
+      "SELECT id, priority, version, description, acceptance_criteria FROM tickets WHERE id = $1", [ticket.id],
+    );
+    assert.deepEqual(preserved.rows, [{ id: ticket.id, ...triageTicket, description: "", acceptance_criteria: "" }]);
     const history = await pool.query("SELECT version, checksum FROM schema_migrations ORDER BY version");
     assert.deepEqual(history.rows.map(({ version }) => version), files.map((file) => file.slice(0, -4)));
     assert.ok(history.rows.every(({ checksum }) => /^[a-f0-9]{64}$/.test(checksum)));

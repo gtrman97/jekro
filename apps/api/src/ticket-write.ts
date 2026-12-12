@@ -1,0 +1,69 @@
+import type { CreateTicket, EditTicket, TicketDetail, UpdateTicketStatus } from "@jekro/shared";
+import type { Pool } from "pg";
+import { canUpdateTickets, lockDemoSession, projectRole } from "./auth.ts";
+import type { Principal } from "./auth.ts";
+import { ApiError } from "./middleware/errors.ts";
+
+export const ticketColumns = 'id, title, status, priority, version, description, acceptance_criteria AS "acceptanceCriteria"';
+
+export async function writeTicket(
+  pool: Pool,
+  projectId: string,
+  principal: Extract<Principal, { kind: "person" }>,
+  command: { create: CreateTicket } | { ticketId: string; update: UpdateTicketStatus | EditTicket },
+): Promise<TicketDetail> {
+  const client = await pool.connect();
+  let discardClient = false;
+  try {
+    await client.query("BEGIN");
+    if (principal.demoProjectId) await lockDemoSession(client, principal, projectId);
+    const role = await projectRole(client, projectId, principal.id, true);
+    if (!canUpdateTickets(role) && !("create" in command && role === "submitter")) {
+      throw new ApiError(403, "Project access denied");
+    }
+
+    let ticket: TicketDetail;
+    if ("create" in command) {
+      const { title, description = "", acceptanceCriteria = "", priority = "normal", status = "open" } = command.create;
+      const { rows: [created] } = await client.query<TicketDetail>(
+        `INSERT INTO tickets (project_id, title, description, acceptance_criteria, priority, status)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${ticketColumns}`,
+        [projectId, title, description, acceptanceCriteria, priority, status],
+      );
+      if (!created) throw new Error("Ticket was not inserted");
+      ticket = created;
+    } else {
+      const { ticketId, update } = command;
+      // Coordinate with approval and Class A execution, including for no-op edits.
+      const { rows: [current] } = await client.query<TicketDetail>(
+        `SELECT ${ticketColumns} FROM tickets WHERE project_id = $1 AND id = $2 FOR UPDATE`,
+        [projectId, ticketId],
+      );
+      if (!current) throw new ApiError(404, "Ticket not found");
+      if (current.version !== update.expectedVersion) {
+        throw new ApiError(409, "This ticket changed. Review its latest version before trying again.");
+      }
+      const { title, description, acceptanceCriteria, priority } = "title" in update ? update : current;
+      const { rows: [changed] } = await client.query<TicketDetail>(
+        `UPDATE tickets SET title = $3, description = $4, acceptance_criteria = $5,
+             priority = $6, status = $7, version = version + 1
+         WHERE project_id = $1 AND id = $2
+           AND (title, description, acceptance_criteria, priority, status) IS DISTINCT FROM ($3, $4, $5, $6, $7)
+         RETURNING ${ticketColumns}`,
+        [projectId, ticketId, title, description, acceptanceCriteria, priority, update.status],
+      );
+      ticket = changed ?? current;
+    }
+    await client.query("COMMIT");
+    return ticket;
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      discardClient = true;
+    }
+    throw error;
+  } finally {
+    client.release(discardClient);
+  }
+}
