@@ -29,7 +29,7 @@
     "@openai/codex-sdk": "0.177.3",
     "@types/node": "^24.19.2",
     "eslint": "^10.15.0",
-    "typescript": "~6.0.3",
+    "typescript": "~7.0.2",
     "typescript-eslint": "^8.73.0"
   }
 }
