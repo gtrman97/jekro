@@ -17,17 +17,30 @@ export const UpdateTicketStatusSchema = z.strictObject({
 });
 export type UpdateTicketStatus = z.infer<typeof UpdateTicketStatusSchema>;
 
-export const CreateTicketSchema = z.object({
-  title: z.string().trim().min(1),
-});
-
-export type CreateTicket = z.infer<typeof CreateTicketSchema>;
 export const SetStatusAction = {
   staleness: "strict",
   effectClass: "reversible",
 } as const;
 
 export const TicketPrioritySchema = z.enum(["low", "normal", "high", "urgent"]);
+const ticketText = (limit: number) => z.string().trim().max(limit, `Use at most ${limit} characters.`)
+  .regex(/^[^\uD800-\uDFFF]*$/u).refine((value) => !value.includes("\u0000"));
+export const TicketFieldsSchema = z.strictObject({
+  title: ticketText(200).min(1, "Enter a title."),
+  description: ticketText(8000),
+  acceptanceCriteria: ticketText(4000),
+  priority: TicketPrioritySchema,
+  status: TicketStatusSchema,
+});
+export const CreateTicketSchema = TicketFieldsSchema.partial({
+  description: true, acceptanceCriteria: true, priority: true, status: true,
+});
+export type CreateTicket = z.infer<typeof CreateTicketSchema>;
+export const EditTicketSchema = TicketFieldsSchema.extend({
+  expectedVersion: UpdateTicketStatusSchema.shape.expectedVersion,
+});
+export type EditTicket = z.infer<typeof EditTicketSchema>;
+
 export const SetTicketPriorityPayloadSchema = z.strictObject({ priority: TicketPrioritySchema });
 export const AddTicketCommentPayloadSchema = z.strictObject({
   body: z.string().min(1).max(2000).regex(/^[^\uD800-\uDFFF]*$/u)
@@ -90,6 +103,12 @@ export const TicketSummarySchema = z.object({
 });
 export type TicketSummary = z.infer<typeof TicketSummarySchema>;
 
+export const TicketDetailSchema = TicketSummarySchema.extend({
+  description: z.string(),
+  acceptanceCriteria: z.string(),
+});
+export type TicketDetail = z.infer<typeof TicketDetailSchema>;
+
 export const ProjectOverviewSchema = z.object({
   id: ResourceIdSchema,
   name: z.string(),
@@ -132,7 +151,7 @@ const proposalSummary = z.object({
 });
 
 export const TicketAgentWorkflowSchema = z.object({
-  ticket: TicketSummarySchema,
+  ticket: TicketDetailSchema,
   agent: z.object({ id: ResourceIdSchema, name: z.string(), allowedActions: z.array(z.string()) }).nullable(),
   proposals: z.array(z.discriminatedUnion("actionType", [
     proposalSummary.extend({

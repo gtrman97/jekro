@@ -20,6 +20,7 @@ import { inFlight, workflowPollingInterval } from "./agent-workflow-data.ts";
 import { TicketActionHistory, TicketAgentWorkflow } from "./TicketAgentWorkflow.tsx";
 import { AppearanceToggle } from "./AppearanceToggle.tsx";
 import { Board } from "./Board.tsx";
+import { TicketEditor } from "./TicketEditor.tsx";
 import { Brand } from "./Brand.tsx";
 import { statusLabels, totalTickets } from "./dashboard-data.ts";
 
@@ -70,6 +71,8 @@ export function Workspace({ session, onExpired, onReset, resetPending, resetErro
         </div>
       </header>
       <main id="workspace-main" className="workspace-main" tabIndex={-1}>
+        {project.data && <div className="ticket-tools"><TicketEditor session={session} onExpired={onExpired}
+          disabled={resetPending || project.isError} /></div>}
         {resetError && <Alert severity="error">{errorMessage(resetError)}</Alert>}
         {project.isPending && <Loading label="Loading project" />}
         {project.isError && <Failure error={project.error} retry={() => void project.refetch()} />}
@@ -79,7 +82,7 @@ export function Workspace({ session, onExpired, onReset, resetPending, resetErro
             session={session} onExpired={onExpired} disabled={resetPending || project.isError} />} />
           <Route path="/workspace/tickets" element={<TicketList project={project.data} standalone />} />
           <Route path="/workspace/tickets/:ticketId" element={<TicketDetailRoute session={session} onExpired={onExpired}
-            mayApprove={project.data.mayApprove} disabled={resetPending || project.isError} />} />
+            mayUpdateTickets={project.data.mayUpdateTickets} mayApprove={project.data.mayApprove} disabled={resetPending || project.isError} />} />
           <Route path="*" element={<Navigate to="/workspace" replace />} />
         </Routes>}
       </main>
@@ -199,6 +202,7 @@ interface TicketDetailProps {
   session: DemoSession;
   onExpired: () => void;
   mayApprove: boolean;
+  mayUpdateTickets: boolean;
   disabled: boolean;
 }
 
@@ -209,7 +213,7 @@ function TicketDetailRoute(props: TicketDetailProps) {
 
 type WorkflowCommand = { version: number; actionType: InternalAction } | { id: string; payloadHash: string };
 
-function TicketDetail({ session, onExpired, mayApprove, disabled, ticketId }: TicketDetailProps & { ticketId: string }) {
+function TicketDetail({ session, onExpired, mayApprove, mayUpdateTickets, disabled, ticketId }: TicketDetailProps & { ticketId: string }) {
   const client = useQueryClient();
   const submitting = useRef(false);
   const workspaceKey = ["workspace", session.projectId];
@@ -259,6 +263,10 @@ function TicketDetail({ session, onExpired, mayApprove, disabled, ticketId }: Ti
           <div><dt>Priority</dt><dd>{data.ticket.priority.charAt(0).toUpperCase() + data.ticket.priority.slice(1)}</dd></div>
           <div><dt>Version</dt><dd>{data.ticket.version}</dd></div>
         </dl>
+        <h2>Description</h2><p>{data.ticket.description || "No description yet."}</p>
+        <h2>Acceptance criteria</h2><p>{data.ticket.acceptanceCriteria || "No criteria yet."}</p>
+        {mayUpdateTickets && <TicketEditor ticket={data.ticket} session={session} onExpired={onExpired}
+          disabled={disabled || workflow.isError || command.isPending} />}
       </section>
       <TicketAgentWorkflow workflow={data} mayApprove={mayApprove} disabled={disabled || workflow.isError}
         busy={command.isPending} running={command.isPending && !approval}

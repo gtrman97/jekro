@@ -72,7 +72,7 @@ test("returns the existing 501 for a valid ticket payload", async (t) => {
   await assertJson(await request("/Tickets/?source=test", {
     method: "POST",
     headers: { "Content-Type": "application/json; charset=utf-8" },
-    body: JSON.stringify({ title: "  Café 🐛  ", ignored: true }),
+    body: JSON.stringify({ title: "  Café 🐛  " }),
   }), 501, { error: "Ticket creation not implemented" });
 });
 
@@ -114,7 +114,7 @@ test("distinguishes malformed JSON from payloads rejected by Zod", async (t) => 
   }
 });
 
-test("accepts ticket bodies up to 100 KiB and returns a JSON 413 above it", async (t) => {
+test("validates ticket fields at 100 KiB and returns a JSON 413 above it", async (t) => {
   const request = await listen(t);
   const overhead = Buffer.byteLength(JSON.stringify({ title: "" }));
   const title = "a".repeat(100 * 1024 - overhead);
@@ -124,7 +124,7 @@ test("accepts ticket bodies up to 100 KiB and returns a JSON 413 above it", asyn
     method: "POST",
     headers,
     body: JSON.stringify({ title }),
-  }), 501, { error: "Ticket creation not implemented" });
+  }), 400, { error: "Invalid ticket data" });
 
   await assertJson(await request("/tickets", {
     method: "POST",
