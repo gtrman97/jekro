@@ -1,5 +1,7 @@
 import type { DemoSession } from "@jekro/shared";
-import { Alert, Box, Button, Chip, Stack, Typography } from "@mui/material";
+import { Alert, AlertTitle, Box, Button, Chip, Stack, Typography } from "@mui/material";
+import { amber } from "@mui/material/colors";
+import { darken } from "@mui/material/styles";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { ApiError, dispatchCoding, errorMessage, readCoding } from "./api.ts";
@@ -58,7 +60,20 @@ export function CodingPanel({ session, ticketId, version, disabled, mayRun, onEx
             <Typography variant="body2">Version {run.task.baseVersion} · Queued {new Date(run.createdAt).toLocaleString()}
               {run.durationMs !== null && ` · ${run.durationMs} ms`}</Typography>
           </Stack>
-          {run.task.baseVersion < version && <Typography color="warning.main">Earlier requirements snapshot · Current version {version}</Typography>}
+          {run.task.baseVersion < version && <Alert severity="warning" variant="outlined"
+            sx={(theme) => ({
+              color: "text.primary",
+              borderWidth: 2,
+              // Darken amber on white to keep the outline and icon above 3:1 contrast.
+              "--snapshot-accent": darken(amber[500], 0.32),
+              ...theme.applyStyles("dark", { "--snapshot-accent": amber[400] }),
+              borderColor: "var(--snapshot-accent)",
+              "& .MuiAlert-icon": { color: "var(--snapshot-accent)", opacity: 1 },
+            })}>
+            <AlertTitle sx={{ fontWeight: 700 }}>Ticket updated since execution</AlertTitle>
+            <p>This implementation was generated using version {run.task.baseVersion} of the ticket. Review it against
+            the current requirements (version {version}) before proceeding.</p>
+          </Alert>}
           {run.failure && <Alert severity="error">{failures[run.failure]}</Alert>}
           {run.result && <>
             <Typography>{run.result.summary}</Typography>
