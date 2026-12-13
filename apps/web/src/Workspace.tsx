@@ -1,3 +1,4 @@
+import { CodingPanel } from "./CodingPanel.tsx";
 import type { InternalAction } from "@jekro/shared";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -273,6 +274,8 @@ function TicketDetail({ session, onExpired, mayApprove, mayUpdateTickets, disabl
         approving={command.isPending ? approval?.id : undefined} staleId={staleId}
         run={(actionType) => submit({ version: data.ticket.version, actionType })} approve={({ id, payloadHash }) => submit({ id, payloadHash })}
         refresh={() => void client.invalidateQueries({ queryKey: workspaceKey })} />
+      <CodingPanel session={session} ticketId={ticketId} version={data.ticket.version} mayRun={mayUpdateTickets}
+        disabled={disabled || workflow.isError} onExpired={onExpired} />
       <TicketActionHistory history={data.history} />
     </>}
   </>;

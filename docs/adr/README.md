@@ -12,6 +12,7 @@ One record per significant decision, written when the decision is made. Records 
 | 0006 | [Express with zod for the API](0006-express-with-zod.md) | Proposed |
 | 0007 | [Approval binding, staleness, and expiry](0007-approval-binding-staleness-and-expiry.md) | Accepted |
 | 0008 | [Execution classes and the "outcome unknown" state](0008-execution-classes-and-outcome-unknown.md) | Accepted |
+| 0009 | [Persist coding executions as ticket artifacts](0009-coding-executions.md) | Proposed |
 
 ## Template
 

@@ -5,6 +5,7 @@ An AI-native issue tracker where people and AI agents work tickets side by side,
 
 [Start the browser demo](docs/browser-demo.md) to explore a private engineering
 workspace with persisted tickets, agent grants, and approval counts.
+See [simulated coding executions](docs/coding-executions.md) to dispatch a snapshot and inspect a proposed diff.
 
 ## API development
 

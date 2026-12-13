@@ -191,4 +191,19 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   await navigate("Board");
   await openTicket("Open", staleTitle);
   await history.getByText("No action events have been recorded.", { exact: true }).waitFor();
+
+  const coding = page.getByRole("region", { name: "Coding agent" });
+  const start = coding.getByRole("button", { name: "Start simulated task" });
+  await start.click();
+  await coding.getByText("Completed", { exact: true }).waitFor();
+  await coding.getByText(/Simulated pass · No repository tests were run/).waitFor();
+  const diff = await coding.locator("pre").textContent();
+  assert.ok(diff.includes(staleTitle));
+  await page.reload();
+  assert.equal(await coding.locator("pre").textContent(), diff);
+  await page.getByRole("button", { name: "Edit ticket" }).click();
+  await page.getByRole("dialog").getByLabel("Acceptance criteria").fill("Verify the restored database");
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await coding.getByText("Earlier requirements snapshot · Current version 2").waitFor();
+  assert.equal(await coding.locator("pre").textContent(), diff);
 });

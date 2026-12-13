@@ -1,3 +1,4 @@
+import { runCoding } from "../../worker/src/coding.ts";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -245,7 +246,14 @@ test("isolated demo sessions, project overview and reset against PostgreSQL", as
     assert.deepEqual(TicketSummarySchema.parse(refreshed), newer);
   });
 
+  const coding = firstPath + "/tickets/" + openTicket.id + "/coding-executions";
+  const dispatch = { ...post, token: first.token, body: { requestId: randomUUID(), expectedVersion: updated.version } };
+  await request(201, coding, dispatch);
   const { data: replacement } = await request(201, "/demo/reset", { ...post, token: first.token });
+  await request(401, coding, dispatch);
+  await request(401, coding, { token: first.token });
+  await runCoding(pool);
+  assert.equal((await pool.query("SELECT failure FROM coding_executions WHERE project_id=$1", [first.projectId])).rows[0].failure, "session_ended");
   assert.notEqual(replacement.projectId, first.projectId);
   await request(401, firstPath, { token: first.token });
   await request(401, statusPath, patch);

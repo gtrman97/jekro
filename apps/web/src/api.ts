@@ -1,6 +1,6 @@
 import type { InternalAction } from "@jekro/shared";
 import {
-  TicketDetailSchema, DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema, TicketSummarySchema,
+  CodingExecutionSchema, CodingHistorySchema, TicketDetailSchema, DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema, TicketSummarySchema,
 } from "@jekro/shared";
 import type { CreateTicket, DemoSession, EditTicket, UpdateTicketStatus } from "@jekro/shared";
 
@@ -99,4 +99,16 @@ export async function saveTicket(session: DemoSession, fields: CreateTicket | Ed
       body: JSON.stringify(fields),
     },
   ));
+}
+
+export async function readCoding(session: DemoSession, ticketId: string, signal: AbortSignal) {
+  return CodingHistorySchema.parse(await json(
+    `/projects/${session.projectId}/tickets/${encodeURIComponent(ticketId)}/coding-executions`,
+    { signal, headers: { Authorization: `Bearer ${session.token}` } },
+  ));
+}
+
+export async function dispatchCoding(session: DemoSession, ticketId: string, expectedVersion: number, requestId: string) {
+  return CodingExecutionSchema.parse(await postWorkflow(session,
+    `tickets/${encodeURIComponent(ticketId)}/coding-executions`, { expectedVersion, requestId }));
 }
