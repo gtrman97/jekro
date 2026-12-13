@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
+import { getContrastRatio } from "@mui/material/styles";
 import { launchBrowser } from "./browser.mjs";
 
 const screenshotDirectory = process.env.JEKRO_WORKFLOW_SCREENSHOTS;
@@ -197,6 +198,9 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   await start.click();
   await coding.getByText("Completed", { exact: true }).waitFor();
   await coding.getByText(/Simulated pass · No repository tests were run/).waitFor();
+  const warning = coding.getByRole("alert");
+  assert.equal(await warning.count(), 0);
+  const snapshot = await coding.locator("details").textContent();
   const diff = await coding.locator("pre").textContent();
   assert.ok(diff.includes(staleTitle));
   await page.reload();
@@ -204,6 +208,44 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   await page.getByRole("button", { name: "Edit ticket" }).click();
   await page.getByRole("dialog").getByLabel("Acceptance criteria").fill("Verify the restored database");
   await page.getByRole("button", { name: "Save changes" }).click();
-  await coding.getByText("Earlier requirements snapshot · Current version 2").waitFor();
+  await warning.getByText("Ticket updated since execution", { exact: true }).waitFor();
+  await warning.getByText("This implementation was generated using version 1 of the ticket. " +
+    "Review it against the current requirements (version 2) before proceeding.", { exact: true }).waitFor();
   assert.equal(await coding.locator("pre").textContent(), diff);
+  const previous = coding.getByRole("article").filter({ hasText: "Version 1 · Queued" });
+  await previous.getByRole("status").getByText("Completed", { exact: true }).waitFor();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const mode of ["light", "dark"]) {
+    if (mode === "dark") await page.getByRole("button", { name: "Dark mode" }).click();
+    await page.locator(`html[data-jekro-appearance="${mode}"]`).waitFor();
+    const icon = warning.locator("svg");
+    await icon.waitFor();
+    const colors = await icon.evaluate((svg) => {
+      const alert = svg.closest('[role="alert"]');
+      const style = getComputedStyle(alert);
+      return {
+        text: style.color, border: style.borderTopColor, icon: getComputedStyle(svg).color,
+        background: getComputedStyle(alert.closest("section")).backgroundColor,
+        outlined: style.borderTopStyle === "solid" && parseFloat(style.borderTopWidth) > 0,
+        fits: alert.scrollWidth <= alert.clientWidth && document.documentElement.scrollWidth <= innerWidth,
+      };
+    });
+    assert.ok(colors.outlined && colors.fits, mode);
+    assert.match(colors.border, /^rgb\(\d+, \d+, \d+\)$/);
+    const [red, green, blue] = colors.border.match(/\d+/g).map(Number);
+    assert.ok(red >= green && green > blue * 2, `${mode} amber outline`);
+    assert.equal(colors.icon, colors.border);
+    assert.ok(getContrastRatio(colors.border, colors.background) >= 3, mode);
+    assert.ok(getContrastRatio(colors.text, colors.background) >= 4.5, mode);
+  }
+
+  await start.click();
+  const current = coding.getByRole("article").filter({ hasText: "Version 2 · Queued" });
+  await current.getByText("Completed", { exact: true }).waitFor();
+  assert.equal(await current.getByRole("alert").count(), 0);
+  assert.ok((await current.locator("pre").textContent()).includes("Verify the restored database"));
+  await previous.getByRole("alert").waitFor();
+  assert.equal(await previous.locator("pre").textContent(), diff);
+  assert.equal(await previous.locator("details").textContent(), snapshot);
 });
