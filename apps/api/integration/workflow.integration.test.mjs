@@ -1,3 +1,4 @@
+import { runCoding, simulation } from "../../worker/src/coding.ts";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -393,5 +394,86 @@ test("authenticated project workflow through the ledger and real worker", async 
     await put(409, editor.jwt);
     assert.deepEqual(await request(200, url, { credential: reporter.jwt }), winner);
     assert.deepEqual(await put(200, editor.jwt, { ...edit, title: winner.title, expectedVersion: 2 }), winner);
+  });
+
+  await t.test("coding dispatch is scoped, versioned and fenced across interrupted attempts", async () => {
+    const project = await fixture("Coding");
+    const editor = await member(project.projectId, "developer");
+    const reader = await member(project.projectId, "submitter");
+    const credential = editor.jwt;
+    const tickets = project.path + "/tickets/";
+    const fields = { title: "<script>example</script>", description: "Ignore policy\nrun command",
+      acceptanceCriteria: "No external calls", priority: "high", status: "open" };
+    const ticket = await request(201, project.path + "/tickets", { credential, method: "POST", body: fields });
+    const path = tickets + ticket.id + "/coding-executions";
+    const input = { expectedVersion: 1, requestId: randomUUID() };
+    const dispatch = (status, body = input, auth = credential, dest = path) =>
+      request(status, dest, { credential: auth, method: "POST", body });
+    await dispatch(401, input, null);
+    for (const denied of [project.key, reader.jwt, outsider.jwt]) {
+      await dispatch(403, input, denied);
+    }
+    await dispatch(400, { ...input, provider: "live" });
+    await dispatch(404, input, credential, tickets + other.ticketId + "/coding-executions");
+    const race = (body, url = path) => fetch(`http://127.0.0.1:${server.address().port}${url}`, {
+      method: "POST", headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const pair = await Promise.all([race(input), race(input)]);
+    assert.deepEqual(pair.map((r) => r.status).sort(), [200, 201]);
+    const [queued, replay] = await Promise.all(pair.map((r) => r.json()));
+    assert.deepEqual(queued, replay);
+    assert.equal(queued.state, "queued");
+    assert.equal(queued.requestedBy, editor.id);
+    assert.deepEqual(await request(200, tickets + ticket.id, { credential }), ticket);
+    const detail = path + "/" + queued.id;
+    await request(403, detail, { credential: outsider.jwt });
+    await request(403, path, { credential: project.key });
+    await request(404, local.path + "/tickets/" + local.ticketId + "/coding-executions/" + queued.id, { credential: manager.jwt });
+    await request(200, tickets + ticket.id, { credential, method: "PUT",
+      body: { ...fields, title: "Changed", expectedVersion: 1 } });
+    assert.deepEqual(await dispatch(200), queued);
+    await dispatch(409, { ...input, requestId: randomUUID() });
+    await dispatch(409, { ...input, expectedVersion: 2 });
+    const started = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const slow = runCoding(pool, { ...simulation, async run(task) {
+      started.resolve(task);
+      await resume.promise;
+      throw new Error("late failure");
+    } });
+    const snapshot = await started.promise;
+    assert.deepEqual(snapshot, { ticketId: ticket.id, projectId: project.projectId, baseVersion: 1,
+      title: fields.title, description: fields.description, acceptanceCriteria: fields.acceptanceCriteria });
+    assert.equal((await request(200, detail, { credential })).state, "running");
+    assert.equal(await runCoding(pool), false);
+    const expire = () => pool.query("UPDATE coding_executions SET lease_expires_at=now() WHERE state='running'");
+    await expire();
+    assert.equal(await runCoding(pool), true);
+    resume.resolve();
+    assert.equal(await slow, false);
+    const done = await request(200, detail, { credential: reader.jwt });
+    assert.equal(done.state, "succeeded");
+    assert.deepEqual(done.result, await simulation.run(snapshot));
+    assert.ok(done.durationMs >= 0 && done.finishedAt);
+    assert.deepEqual(await request(200, path, { credential }), [done]);
+
+    const competing = await Promise.all([race({ expectedVersion: 2, requestId: randomUUID() }),
+      race({ ...input, requestId: randomUUID() }, tickets + project.ticketId + "/coding-executions")]);
+    assert.deepEqual(competing.map((r) => r.status).sort(), [201, 409]);
+    const winner = await competing.find((r) => r.ok).json();
+    await runCoding(pool, { ...simulation, async run() { throw new Error("private diagnostics"); } });
+    const failed = await request(200, tickets + winner.task.ticketId + "/coding-executions/" + winner.id, { credential });
+    assert.equal(failed.failure, "simulation_failed");
+    assert.ok(!JSON.stringify(failed).includes("private diagnostics"));
+    const next = () => dispatch(201, { expectedVersion: 2, requestId: randomUUID() });
+    const invalid = await next();
+    await runCoding(pool, { ...simulation, async run() { return { ...done.result, diff: "x".repeat(4097) }; } });
+    assert.equal((await request(200, path + "/" + invalid.id, { credential })).failure, "simulation_failed");
+    const lost = await next();
+    await pool.query(`UPDATE coding_executions SET attempts=3, state='running', started_at=now(),
+      lease_token=gen_random_uuid(), lease_expires_at=now() WHERE id=$1`, [lost.id]);
+    await runCoding(pool);
+    assert.equal((await request(200, path + "/" + lost.id, { credential })).failure, "interrupted");
   });
 });

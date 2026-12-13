@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   ProposeInternalActionSchema,
+  CodingResultSchema,
   TicketStatusSchema,
   CreateTicketSchema,
 } from "@jekro/shared";
@@ -47,5 +48,15 @@ test("validates priority and preserves the exact bytes of a valid comment", () =
   assert.deepEqual(ProposeInternalActionSchema.parse(comment), comment);
   for (const body of ["", " \n ", "x".repeat(2001), "null\u0000byte", "\uD800"]) {
     assert.equal(ProposeInternalActionSchema.safeParse({ ...comment, payload: { body } }).success, false);
+  }
+});
+
+test("simulation artifacts reject extra diagnostics, invalid text and false validation claims", () => {
+  const result = { simulated: true, summary: "Example", diff: "+example",
+    validation: "Simulated pass · No repository tests were run." };
+  assert.deepEqual(CodingResultSchema.parse(result), result);
+  for (const change of [{ simulated: false }, { logs: "private" }, { validation: "All tests passed" },
+    { summary: "a".repeat(513) }, { diff: "\u0000" }, { diff: "a".repeat(4097) }]) {
+    assert.equal(CodingResultSchema.safeParse({ ...result, ...change }).success, false);
   }
 });

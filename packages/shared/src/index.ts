@@ -188,3 +188,34 @@ export const RecentTicketHistorySchema = z.object({
   })),
   hasMore: z.boolean(),
 });
+
+export const DispatchCodingSchema = z.strictObject({
+  expectedVersion: UpdateTicketStatusSchema.shape.expectedVersion,
+  requestId: ResourceIdSchema,
+});
+export const CodingTaskSchema = TicketFieldsSchema.pick({
+  title: true, description: true, acceptanceCriteria: true,
+}).extend({ projectId: ResourceIdSchema, ...proposalTarget });
+export type CodingTask = z.infer<typeof CodingTaskSchema>;
+
+export const CodingResultSchema = z.strictObject({
+  simulated: z.literal(true),
+  summary: ticketText(512).min(1),
+  diff: ticketText(4096).min(1),
+  validation: z.literal("Simulated pass · No repository tests were run."),
+});
+const executionTime = z.date().transform((date) => date.toISOString()).or(z.iso.datetime());
+export const CodingExecutionSchema = z.strictObject({
+  id: ResourceIdSchema,
+  requestedBy: ResourceIdSchema,
+  provider: z.literal("simulated"),
+  task: CodingTaskSchema,
+  state: z.enum(["queued", "running", "succeeded", "failed"]),
+  createdAt: executionTime,
+  startedAt: executionTime.nullable(),
+  finishedAt: executionTime.nullable(),
+  durationMs: z.number().int().nonnegative().nullable(),
+  failure: z.enum(["simulation_failed", "interrupted", "session_ended"]).nullable(),
+  result: CodingResultSchema.nullable(),
+});
+export const CodingHistorySchema = z.array(CodingExecutionSchema).max(10);

@@ -1,3 +1,4 @@
+import { registerCodingRoutes } from "./coding.ts";
 import { Router } from "express";
 import { DefaultLedgerService, LedgerConflict } from "@jekro/ledger";
 import type { JsonValue } from "@jekro/ledger";
@@ -77,6 +78,7 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
 
   const routes = Router();
   const project = Router();
+  registerCodingRoutes(project, pool);
   routes.use("/projects/:projectId", async (request, response, next) => {
     response.set("Cache-Control", "no-store");
     const principal = await authenticate(request, pool, jwtSecret, demoEnabled);

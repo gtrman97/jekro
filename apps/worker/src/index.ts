@@ -1,3 +1,4 @@
+import { runCoding } from "./coding.ts";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
@@ -36,12 +37,13 @@ try {
         nextExpirySweep = Date.now() + 60_000;
       }
       const processed = await runJob(pool, ledger, workerId);
+      const coded = await runCoding(pool);
       if (Date.now() >= nextHeartbeat) {
         if (heartbeatFile) await writeFile(heartbeatFile, workerId, { mode: 0o600 });
         log("worker_heartbeat");
         nextHeartbeat = Date.now() + 15_000;
       }
-      if (processed) continue;
+      if (processed || coded) continue;
     } catch {
       log("worker_poll_failed");
     }
