@@ -336,4 +336,23 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
     }
   });
 
+  await t.test("a rewritten base version cannot revive a stale proposal", async () => {
+    const proposal = await propose();
+    await editTicket();
+    await pool.query("UPDATE actions SET base_version = base_version + 1 WHERE id = $1", [proposal.id]);
+    await assert.rejects(approve(proposal), { code: "proposal_changed" });
+    assert.deepEqual(await snapshot(proposal), { state: "proposed", job_status: null });
+    assert.deepEqual((await events(proposal)).map(e => e.event_type), ["action_proposed"]);
+  });
+
+  await t.test("a replacement preview and matching recomputed hash require a new proposal", async () => {
+    const request = input();
+    const proposal = await propose(request);
+    const preview = { after: "Replacement" };
+    const hash = hashProposal({ ...request, preview });
+    await pool.query("UPDATE actions SET preview = $2, payload_hash = $3 WHERE id = $1",
+      [proposal.id, preview, hash]);
+    await assert.rejects(approve(proposal, { approvedPayloadHash: hash }), { code: "proposal_changed" });
+    assert.deepEqual(await snapshot(proposal), { state: "proposed", job_status: null });
+  });
 });

@@ -60,6 +60,7 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   assert.deepEqual(await detail.allTextContents(), ["Open", "Normal", "1"]);
   await screenshot("01-before-invocation-light");
 
+  const proposed = page.waitForResponse(response => response.url().endsWith("/run-demo-agent"));
   await run.focus();
   await page.keyboard.press("Enter");
   await preview.getByText("Awaiting approval", { exact: true }).waitFor();
@@ -74,15 +75,46 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   await card("Open", firstTitle).getByText("Pending approval", { exact: true }).waitFor();
   await screenshot("03-kanban-pending-light");
   await openTicket("Open", firstTitle);
-  await approval.focus();
-  await page.keyboard.press("Enter");
+  const approvals = [];
+  const gate = Promise.withResolvers();
+  await page.route("**/actions/*/approve", async (route) => {
+    approvals.push(route.request().postDataJSON());
+    await gate.promise;
+    await route.continue();
+  });
+  try {
+    await approval.focus();
+    await page.keyboard.press("Enter");
+    const busy = page.getByRole("button", { name: "Approving…" });
+    await busy.waitFor();
+    assert.equal(await busy.isDisabled(), true);
+    await busy.evaluate(button => button.click());
+    assert.deepEqual(await detail.allTextContents(), ["Open", "Normal", "1"]);
+  } finally {
+    gate.resolve();
+  }
 
+  await preview.getByText(/^(Queued|Approved|Executing|Executed)$/).waitFor();
+  await page.unroute("**/actions/*/approve");
+  const original = await (await proposed).json();
+  assert.deepEqual(approvals, [{ payloadHash: original.payloadHash }]);
   if (workerDatabase) {
     await preview.getByText("Queued", { exact: true }).waitFor();
     await preview.getByText("Approved. Waiting for the background worker.", { exact: true }).waitFor();
     assert.deepEqual(await detail.allTextContents(), ["Open", "Normal", "1"]);
     await history.getByText("Reviewer approved the change and queued execution", { exact: true }).waitFor();
     assert.equal(await history.getByText("Worker changed the ticket status").count(), 0);
+    // Commit a human edit while a second strict action is still queued.
+    await navigate("Board");
+    await openTicket("In Progress", "Instrument background job latency");
+    await page.getByRole("button", { name: "Propose higher priority" }).click();
+    await approval.click();
+    const queued = page.getByRole("article", { name: "Priority change proposal" });
+    await queued.getByText("Queued", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Edit ticket" }).click();
+    await page.getByRole("dialog").getByLabel("Acceptance criteria").fill("Report p99 latency");
+    await page.getByRole("button", { name: "Save changes" }).click();
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
     const worker = spawn(process.execPath, ["src/index.ts"], {
       cwd: new URL("../../worker/", import.meta.url),
       env: { ...process.env, DATABASE_URL: workerDatabase }, stdio: "inherit",
@@ -92,6 +124,11 @@ test("scripted proposals, human review, worker execution and stale proposals", a
       if (worker.exitCode === null) worker.kill("SIGTERM");
       await exit;
     });
+    await queued.getByText("Failed", { exact: true }).waitFor();
+    await history.getByText(/worker preserved the newer ticket version/).waitFor();
+    assert.deepEqual(await detail.allTextContents(), ["In Progress", "Normal", "2"]);
+    await navigate("Board");
+    await openTicket("In Progress", firstTitle);
   }
 
   await preview.getByText("Executed", { exact: true }).waitFor();
@@ -126,6 +163,12 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   await comment.getByText("Executed").waitFor();
   await history.getByText("Worker posted the triage comment", { exact: true }).waitFor();
   await history.getByText("Priority set to high.", { exact: true }).waitFor();
+  assert.deepEqual(await detail.allTextContents(), ["In Progress", "High", "3"]);
+  await page.reload();
+  await comment.getByText("Executed", { exact: true }).waitFor();
+  await priority.getByText("Executed", { exact: true }).waitFor();
+  await history.getByText("Worker posted the triage comment", { exact: true }).waitFor();
+  assert.equal(await history.getByText(/Triage checklist: confirm the impact/).count(), 1);
   assert.deepEqual(await detail.allTextContents(), ["In Progress", "High", "3"]);
   await navigate("Board");
   await openTicket("Open", staleTitle);

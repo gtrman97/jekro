@@ -6,10 +6,10 @@ import { Pool } from "pg";
 import { claimNextJob } from "../dist/claim-job.js";
 
 test("two workers cannot claim the same job", async () => {
-  const databaseUrl = process.env.DATABASE_URL;
+  const databaseUrl = process.env.TEST_DATABASE_URL;
 
   if (!databaseUrl) {
-    throw new Error("DATABASE_URL is required");
+    throw new Error("TEST_DATABASE_URL is required");
   }
 
   // This test modifies data. Restrict it to our local DB.
@@ -17,9 +17,9 @@ test("two workers cannot claim the same job", async () => {
 
   if (
     !["127.0.0.1", "localhost"].includes(url.hostname) ||
-    url.pathname !== "/jekro"
+    url.pathname !== "/jekro_test"
   ) {
-    throw new Error("Test requires the local Jekro database");
+    throw new Error("Test requires local jekro_test");
   }
 
   const pool = new Pool({

@@ -308,6 +308,85 @@ test("authenticated project workflow through the ledger and real worker", async 
     assert.equal((await pool.query("SELECT 1 FROM ticket_comments WHERE action_id = $1", [revoked.id])).rowCount, 0);
   });
 
+  await t.test("approval returns no success when audit persistence fails at commit and can be retried", async () => {
+    const project = await fixture("Deferred failure");
+    const admin = await member(project.projectId, "admin");
+    const action = await propose(200, {
+      path: project.path, credential: project.key, body: { ...proposal, ticketId: project.ticketId },
+    });
+    const review = code => approve(code, admin.jwt, { payloadHash: action.payloadHash },
+      `${project.path}/actions/${action.id}`);
+    await pool.query(`
+      CREATE FUNCTION test_deny_approval() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'deferred audit failure'; END $$;
+      CREATE CONSTRAINT TRIGGER test_deny_approval AFTER INSERT ON action_events
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.event_type = 'action_approved')
+      EXECUTE FUNCTION test_deny_approval()
+    `);
+    try {
+      assert.deepEqual(await review(500), { error: "Internal server error" });
+    } finally {
+      await pool.query("DROP FUNCTION test_deny_approval() CASCADE");
+    }
+    assert.deepEqual((await pool.query(`
+      SELECT a.state, a.approved_at, e.event_type, j.id AS job
+      FROM actions a LEFT JOIN jobs j ON j.action_id = a.id JOIN action_events e ON e.action_id = a.id
+      WHERE a.id = $1`, [action.id])).rows,
+      [{ state: "proposed", approved_at: null, event_type: "action_proposed", job: null }]);
+    assert.equal(await runJob(pool, worker), false);
+    await review(200);
+    assert.equal(await runJob(pool, worker), true);
+    assert.equal((await review(409)).code, "not_pending");
+  });
+
+  await t.test("competing reviewers enqueue once, a later edit wins, and fresh review succeeds", async () => {
+    const project = await fixture("Approval race");
+    const admin = await member(project.projectId, "admin");
+    const reviewers = [admin, await member(project.projectId, "manager")];
+    const submitter = await member(project.projectId, "submitter");
+    const submit = (baseVersion) => propose(200, {
+      path: project.path, credential: project.key, key: `status-${baseVersion}`,
+      body: { ...proposal, ticketId: project.ticketId, baseVersion },
+    });
+    const first = await submit(1);
+    const path = `${project.path}/actions/${first.id}`;
+    const body = { payloadHash: first.payloadHash };
+    await approve(403, submitter.jwt, body, path);
+    await approve(400, admin.jwt, { ...body, projectId: other.projectId }, path);
+    const responses = await Promise.all(reviewers.map(({ jwt }) =>
+      fetch(`http://127.0.0.1:${server.address().port}${path}/approve`, {
+        method: "POST", headers: { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      })));
+    assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+    const winner = reviewers[responses.findIndex(r => r.ok)];
+    assert.equal((await responses.find(r => !r.ok).json()).code, "not_pending");
+    assert.deepEqual((await pool.query(`
+      SELECT e.actor_id, e.details->>'approved_payload_hash' AS hash, j.status, t.version, t.status AS ticket
+      FROM actions a JOIN jobs j ON j.action_id = a.id JOIN action_events e ON e.action_id = a.id
+      JOIN tickets t ON t.id = a.ticket_id WHERE a.id = $1 AND e.event_type = 'action_approved'`,
+    [first.id])).rows, [{ actor_id: winner.id, hash: first.payloadHash, status: "pending", version: 1, ticket: "open" }]);
+
+    await request(200, `${project.path}/tickets/${project.ticketId}/status`, {
+      credential: admin.jwt, method: "PATCH", body: { expectedVersion: 1, status: "in_review" },
+    });
+    assert.equal(await runJob(pool, worker), true);
+    assert.deepEqual((await pool.query(`
+      SELECT a.state, e.details->>'cause' AS cause, t.status, t.version
+      FROM actions a JOIN tickets t ON a.ticket_id = t.id JOIN action_events e ON e.action_id = a.id
+      WHERE a.id = $1 AND e.event_type = 'action_failed'`, [first.id])).rows,
+    [{ state: "failed", cause: "stale_proposal", status: "in_review", version: 2 }]);
+
+    const fresh = await submit(2);
+    const next = `${project.path}/actions/${fresh.id}`;
+    assert.equal((await approve(409, admin.jwt, body, next)).code, "proposal_changed");
+    await approve(200, admin.jwt, { payloadHash: fresh.payloadHash }, next);
+    assert.equal(await runJob(pool, createWorkerLedger(pool)), true);
+    assert.equal(await runJob(pool, worker), false);
+    assert.deepEqual((await pool.query("SELECT status, version FROM tickets WHERE id = $1",
+      [project.ticketId])).rows, [{ status: "in_progress", version: 3 }]);
+  });
+
   await t.test("only authorized people can update statuses and competing edits share a version fence", async () => {
     const target = await fixture("Human edits");
     const path = `${target.path}/tickets/${target.ticketId}/status`;

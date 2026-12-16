@@ -8,19 +8,19 @@ import { claimNextJob } from "../dist/claim-job.js";
 import { completeJob } from "../dist/complete-job.js";
 
 test("stale worker cannot complete a reclaimed job", async () => {
-  const databaseUrl = process.env.DATABASE_URL;
+  const databaseUrl = process.env.TEST_DATABASE_URL;
 
   if (!databaseUrl) {
-    throw new Error("DATABASE_URL is required");
+    throw new Error("TEST_DATABASE_URL is required");
   }
 
   const url = new URL(databaseUrl);
 
   if (
     !["localhost", "127.0.0.1"].includes(url.hostname) ||
-    url.pathname !== "/jekro"
+    url.pathname !== "/jekro_test"
   ) {
-    throw new Error("Use the local Jekro database");
+    throw new Error("Use local jekro_test");
   }
 
   const pool = new Pool({
