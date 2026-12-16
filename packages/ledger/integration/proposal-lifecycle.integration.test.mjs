@@ -179,9 +179,15 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
     await editTicket();
     await assert.rejects(approve(proposal, { actorType: "policy", actorId: "rule" }), /rule version/);
     await assert.rejects(approve(proposal, { actorId: "denied" }), /Forbidden/);
+    const policy = { actorType: "policy", actorId: "rule", policyVersion: "2" };
+    await assert.rejects(approve(proposal, { ...policy, actorId: "denied" }), /Forbidden/);
+    await assert.rejects(approve(proposal, { ...policy, approvedPayloadHash: "0".repeat(64) }),
+      { code: "proposal_changed" });
+    assert.deepEqual(await snapshot(proposal), { state: "proposed", job_status: null });
+    assert.equal((await events(proposal)).length, 1);
     const attempts = await Promise.allSettled([
-      approve(proposal, { actorType: "policy", actorId: "rule", policyVersion: "2" }),
-      approve(proposal, { actorType: "policy", actorId: "rule", policyVersion: "2" }),
+      approve(proposal, policy),
+      approve(proposal, policy),
     ]);
     assert.equal(attempts.filter(({ status }) => status === "fulfilled").length, 1);
     assert.deepEqual((await events(proposal))[1], {
@@ -336,4 +342,23 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
     }
   });
 
+  await t.test("a rewritten base version cannot revive a stale proposal", async () => {
+    const proposal = await propose();
+    await editTicket();
+    await pool.query("UPDATE actions SET base_version = base_version + 1 WHERE id = $1", [proposal.id]);
+    await assert.rejects(approve(proposal), { code: "proposal_changed" });
+    assert.deepEqual(await snapshot(proposal), { state: "proposed", job_status: null });
+    assert.deepEqual((await events(proposal)).map(e => e.event_type), ["action_proposed"]);
+  });
+
+  await t.test("a replacement preview and matching recomputed hash require a new proposal", async () => {
+    const request = input();
+    const proposal = await propose(request);
+    const preview = { after: "Replacement" };
+    const hash = hashProposal({ ...request, preview });
+    await pool.query("UPDATE actions SET preview = $2, payload_hash = $3 WHERE id = $1",
+      [proposal.id, preview, hash]);
+    await assert.rejects(approve(proposal, { approvedPayloadHash: hash }), { code: "proposal_changed" });
+    assert.deepEqual(await snapshot(proposal), { state: "proposed", job_status: null });
+  });
 });

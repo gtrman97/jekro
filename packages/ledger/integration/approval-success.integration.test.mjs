@@ -29,7 +29,6 @@ test("approval records an event and creates a job", async () => {
   const projectId = randomUUID();
   const ticketId = randomUUID();
   const agentId = randomUUID();
-  const actionId = randomUUID();
 
   // Only for this test, not production authorization.
   const authorizer = {
@@ -60,29 +59,11 @@ test("approval records an event and creates a job", async () => {
       [agentId, projectId]
     );
 
-    await pool.query(
-      `INSERT INTO actions (
-        id, project_id, ticket_id,
-        proposed_by_agent_id, idempotency_key,
-        action_type, payload, preview,
-        execution_class, effect_class,
-        payload_hash, base_version, staleness_rule, expires_at
-      ) VALUES (
-        $1, $2, $3, $4, $5,
-        'test_action', '{}'::jsonb, '{}'::jsonb,
-        'internal', 'reversible',
-        $6, 1, 'strict',
-        NOW() + INTERVAL '1 hour'
-      )`,
-      [
-        actionId,
-        projectId,
-        ticketId,
-        agentId,
-        randomUUID(),
-        expectedHash,
-      ]
-    );
+    const propose = () => ledger.proposeAction({
+      projectId, agentId, targetId: ticketId, baseVersion: 1, idempotencyKey: randomUUID(),
+      actionType: "test_action", payload: {}, preview: {},
+    });
+    const { id: actionId } = await propose();
 
     // Approve the action.
     const approved = await ledger.approveAction(actionId, {
@@ -125,26 +106,7 @@ test("approval records an event and creates a job", async () => {
 
 
     // Simulate failure at the final job-creation step.
-    const failingActionId = randomUUID();
-
-    await pool.query(
-      `INSERT INTO actions (
-        id, project_id, ticket_id,
-        proposed_by_agent_id, idempotency_key,
-        action_type, payload, preview,
-        execution_class, effect_class,
-        payload_hash, base_version, staleness_rule, expires_at
-      )
-      SELECT
-        $2, project_id, ticket_id,
-        proposed_by_agent_id, $3,
-        action_type, payload, preview,
-        execution_class, effect_class,
-        payload_hash, base_version, staleness_rule, expires_at
-      FROM actions
-      WHERE id = $1`,
-      [actionId, failingActionId, randomUUID()]
-    );
+    const { id: failingActionId } = await propose();
 
     // Intentionally occupy the unique job slot.
     await pool.query(
@@ -168,9 +130,9 @@ test("approval records an event and creates a job", async () => {
       `SELECT
          state,
          approved_at,
-         (SELECT COUNT(*)::int
+         (SELECT array_agg(event_type ORDER BY id)
           FROM action_events
-          WHERE action_id = $1) AS event_count,
+          WHERE action_id = $1) AS events,
          (SELECT COUNT(*)::int
           FROM jobs
           WHERE action_id = $1) AS job_count
@@ -181,7 +143,7 @@ test("approval records an event and creates a job", async () => {
 
     assert.equal(rollbackResult.rows[0].state, "proposed");
     assert.equal(rollbackResult.rows[0].approved_at, null);
-    assert.equal(rollbackResult.rows[0].event_count, 0);
+    assert.deepEqual(rollbackResult.rows[0].events, ["action_proposed"]);
     assert.equal(rollbackResult.rows[0].job_count, 1);
 
 

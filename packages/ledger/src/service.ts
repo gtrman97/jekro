@@ -177,6 +177,23 @@ export class DefaultLedgerService implements LedgerService {
     return stored?.exact === true && hashProposal(action) === expectedHash;
   }
 
+  // The mutable action row alone cannot establish who proposed the change
+  // or which version they saw. Pin both transitions to the first proposal.
+  private async matchesOriginalProposal(
+    client: PoolClient,
+    action: Awaited<ReturnType<DefaultLedgerService["lockAction"]>>,
+  ): Promise<boolean> {
+    const { rows: [original] } = await client.query<{ matches: boolean }>(
+      `SELECT actor_type = 'agent' AND lower(actor_id) = $2
+          AND details->>'payload_hash' = $3 AND details->>'base_version' = $4
+          AND details->>'staleness_rule' = $5 AS matches
+       FROM action_events WHERE action_id = $1 AND event_type = 'action_proposed'
+       ORDER BY id LIMIT 1`,
+      [action.id, action.proposed_by_agent_id, action.payload_hash, action.base_version, action.staleness_rule],
+    );
+    return original?.matches === true;
+  }
+
   async approveAction(actionId: string, context: ApprovalContext, authorizeSession?: TransactionAuthorization): Promise<LedgerAction> {
     const approved = await withTransaction(this.pool, async (client) => {
       // Lock session scope before action and membership rows to coordinate with reset.
@@ -208,6 +225,10 @@ export class DefaultLedgerService implements LedgerService {
         if (version !== action.base_version) {
           throw new LedgerConflict("stale_proposal", "Action is stale: target version has changed");
         }
+      }
+
+      if (!await this.matchesOriginalProposal(client, action)) {
+        throw new LedgerConflict("proposal_changed", "Action no longer matches its original proposal");
       }
 
       // The action and target locks may have outlasted the session.
@@ -295,7 +316,7 @@ export class DefaultLedgerService implements LedgerService {
         if (action.staleness_rule === null || definition?.staleness !== action.staleness_rule ||
             approval?.rule !== action.staleness_rule) {
           cause = "staleness_rule_changed";
-        } else if (approval.base_version !== String(action.base_version)) {
+        } else if (approval.base_version !== String(action.base_version) || !await this.matchesOriginalProposal(client, action)) {
           cause = "proposal_changed";
         } else {
           if (action.staleness_rule === "strict") {

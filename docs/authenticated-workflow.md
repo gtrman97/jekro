@@ -6,7 +6,11 @@ explicit grant for each action type. Admins and Managers may approve. The API ge
 the preview from the ticket and derives the proposer and approver from their
 credentials. Approval accepts the hash shown on the proposal. The ledger
 checks the hash and ticket version and commits the approval event and job
-together. The worker applies the effect and records the result.
+together. Before approval and execution the ledger compares the proposing
+agent, hash, base version and staleness rule with the first recorded proposal
+event. Missing or inconsistent evidence prevents execution. Submit a fresh
+proposal with a new idempotency key after resolving the discrepancy.
+The worker applies the effect and records the result in one transaction.
 
 ## HTTP contract
 

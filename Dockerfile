@@ -12,6 +12,9 @@ RUN --mount=type=secret,id=npm_ca,target=/run/secrets/npm_ca \
     && npm ci --prefix /runtime --omit=dev --workspace @jekro/api --workspace @jekro/worker \
     && rm -rf node_modules apps/*/node_modules packages/*/node_modules /root/.npm
 
+# Restrictive checkout modes must still allow the unprivileged worker and API to read the bundle.
+RUN chmod -R a+rX /runtime
+
 FROM node:24-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production

@@ -108,6 +108,63 @@ test("Class A worker on PostgreSQL", async (t) => {
       ["action_proposed", "action_approved", "action_executing", "action_succeeded"]);
   });
 
+  await t.test("losing the execution result after commit cannot schedule a second effect", async () => {
+    const fixture = await enqueue();
+    let committed;
+    const interrupted = {
+      async executeAction(...args) {
+        committed = await ledger.executeAction(...args);
+        throw new Error("Worker lost the result after commit");
+      },
+    };
+    assert.equal(await runJob(pool, interrupted), true);
+    assert.equal(committed.status, "succeeded");
+    assert.equal(await runJob(pool, createWorkerLedger(pool)), false);
+    const record = await snapshot(fixture);
+    assert.equal(record.job, "completed");
+    assert.equal(record.attempts, 1);
+    assert.equal(record.version, 2);
+    assert.equal(record.ticket, "in_progress");
+    assert.deepEqual((await events(fixture)).map(e => e.event_type),
+      ["action_proposed", "action_approved", "action_executing", "action_succeeded"]);
+  });
+
+  await t.test("a job and live token cannot authorize a pending, rejected or expired proposal", async () => {
+    for (const state of ["proposed", "rejected", "expired"]) {
+      const ids = await createTarget();
+      const action = await proposer.proposeAction(proposalInput(ids, { status: "in_progress" }));
+      // Construct inconsistent persisted data that the public API cannot create.
+      await pool.query("UPDATE actions SET state = $2 WHERE id = $1", [action.id, state]);
+      const { rows: [job] } = await pool.query(`
+        INSERT INTO jobs (action_id, status, lease_token, lease_expires_at)
+        VALUES ($1, 'running', gen_random_uuid(), now() + interval '1 minute') RETURNING id, lease_token`,
+      [action.id]);
+      await assert.rejects(ledger.executeAction(ids.projectId, job.id, job.lease_token), /not an approved/);
+      const record = await snapshot({ actionId: action.id });
+      assert.equal(record.state, state);
+      assert.equal(record.version, 1);
+      assert.equal(record.ticket, "open");
+      assert.deepEqual((await events({ actionId: action.id })).map(e => e.event_type), ["action_proposed"]);
+    }
+  });
+
+  await t.test("a queued action cannot borrow another agent's scope", async () => {
+    const fixture = await enqueue();
+    const { rows: [replacement] } = await pool.query(
+      "INSERT INTO agents (project_id, name, allowed_action_types) VALUES ($1, 'Other', ARRAY['set_status']) RETURNING id",
+      [fixture.projectId],
+    );
+    await pool.query("UPDATE agents SET is_active = false WHERE id = $1", [fixture.agentId]);
+    await pool.query("UPDATE actions SET proposed_by_agent_id = $1 WHERE id = $2", [replacement.id, fixture.actionId]);
+    assert.equal(await runJob(pool, ledger), true);
+    const record = await snapshot(fixture);
+    assert.equal(record.state, "failed");
+    assert.equal(record.job, "completed");
+    assert.equal(record.ticket, "open");
+    assert.equal(record.version, 1);
+    assert.equal((await events(fixture)).at(-1).details.cause, "proposal_changed");
+  });
+
   await t.test("rejects invalid proposals without creating actions, audit events or jobs", async () => {
     const ids = await createTarget();
     for (const payload of [null, [], {}, { status: "invalid_status" }, { status: "done" }]) {
