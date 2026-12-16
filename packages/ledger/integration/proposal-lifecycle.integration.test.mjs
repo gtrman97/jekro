@@ -179,9 +179,15 @@ test("ADR-0007 proposal lifecycle in PostgreSQL", async (t) => {
     await editTicket();
     await assert.rejects(approve(proposal, { actorType: "policy", actorId: "rule" }), /rule version/);
     await assert.rejects(approve(proposal, { actorId: "denied" }), /Forbidden/);
+    const policy = { actorType: "policy", actorId: "rule", policyVersion: "2" };
+    await assert.rejects(approve(proposal, { ...policy, actorId: "denied" }), /Forbidden/);
+    await assert.rejects(approve(proposal, { ...policy, approvedPayloadHash: "0".repeat(64) }),
+      { code: "proposal_changed" });
+    assert.deepEqual(await snapshot(proposal), { state: "proposed", job_status: null });
+    assert.equal((await events(proposal)).length, 1);
     const attempts = await Promise.allSettled([
-      approve(proposal, { actorType: "policy", actorId: "rule", policyVersion: "2" }),
-      approve(proposal, { actorType: "policy", actorId: "rule", policyVersion: "2" }),
+      approve(proposal, policy),
+      approve(proposal, policy),
     ]);
     assert.equal(attempts.filter(({ status }) => status === "fulfilled").length, 1);
     assert.deepEqual((await events(proposal))[1], {

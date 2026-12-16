@@ -5,6 +5,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { getContrastRatio } from "@mui/material/styles";
+import { Pool } from "pg";
 import { launchBrowser } from "./browser.mjs";
 
 const screenshotDirectory = process.env.JEKRO_WORKFLOW_SCREENSHOTS;
@@ -148,6 +149,9 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   await navigate("Board");
   await card("In Progress", firstTitle).waitFor();
   await openTicket("In Progress", firstTitle);
+  const appearance = page.getByRole("button", { name: "Dark mode" });
+  await appearance.click();
+  await page.locator('html[data-jekro-appearance="dark"]').waitFor();
   await page.getByRole("button", { name: "Propose triage comment" }).click();
   const comment = page.getByRole("article", { name: "Comment proposal" });
   await comment.getByText(/Triage checklist: confirm the impact/).waitFor();
@@ -165,11 +169,14 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   await history.getByText("Priority set to high.", { exact: true }).waitFor();
   assert.deepEqual(await detail.allTextContents(), ["In Progress", "High", "3"]);
   await page.reload();
+  await page.locator('html[data-jekro-appearance="dark"]').waitFor();
   await comment.getByText("Executed", { exact: true }).waitFor();
   await priority.getByText("Executed", { exact: true }).waitFor();
   await history.getByText("Worker posted the triage comment", { exact: true }).waitFor();
   assert.equal(await history.getByText(/Triage checklist: confirm the impact/).count(), 1);
   assert.deepEqual(await detail.allTextContents(), ["In Progress", "High", "3"]);
+  await appearance.click();
+  await page.locator('html[data-jekro-appearance="light"]').waitFor();
   await navigate("Board");
   await openTicket("Open", staleTitle);
   await run.click();
@@ -204,6 +211,7 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   const raceTitle = "Expose queue depth on the health dashboard";
   await navigate("Board");
   await openTicket("Open", raceTitle);
+  const raceProposal = page.waitForResponse(response => response.url().endsWith("/run-demo-agent"));
   await run.click();
   await preview.getByText("Awaiting approval", { exact: true }).waitFor();
   const session = await page.evaluate(() => JSON.parse(sessionStorage.getItem("jekro-demo-session")));
@@ -219,6 +227,35 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   await preview.getByText("Stale", { exact: true }).waitFor();
   await page.locator(".ticket-detail").getByText("In Review", { exact: true }).waitFor();
   assert.equal(await history.locator("li").count(), 1);
+
+  if (workerDatabase) {
+    // Advance only this demo proposal past its deadline without waiting seven days.
+    const url = new URL(workerDatabase);
+    assert.ok(["localhost", "127.0.0.1"].includes(url.hostname));
+    assert.ok(["/jekro", "/jekro_browser", "/jekro_test"].includes(url.pathname));
+    const { id, payloadHash } = await (await raceProposal).json();
+    const pool = new Pool({ connectionString: workerDatabase });
+    try {
+      const expired = await pool.query(
+        "UPDATE actions SET expires_at = now() WHERE project_id = $1 AND id = $2 AND state = 'proposed'",
+        [session.projectId, id],
+      );
+      assert.equal(expired.rowCount, 1);
+      const response = await page.request.post(`${base}/api/projects/${session.projectId}/actions/${id}/approve`, {
+        headers: { Authorization: `Bearer ${session.token}` }, data: { payloadHash },
+      });
+      assert.equal(response.status(), 409);
+      assert.equal((await response.json()).code, "proposal_expired");
+      await page.reload();
+      await preview.getByText("Expired", { exact: true }).waitFor();
+      await history.getByText("Proposal expired", { exact: true }).waitFor();
+      assert.equal(await approval.count(), 0);
+      assert.deepEqual(await detail.allTextContents(), ["In Review", "Normal", "2"]);
+      assert.equal((await pool.query("SELECT 1 FROM jobs WHERE action_id = $1", [id])).rowCount, 0);
+    } finally {
+      await pool.end();
+    }
+  }
 
   await navigate("Overview");
   await page.getByRole("button", { name: "Reset demo" }).click();

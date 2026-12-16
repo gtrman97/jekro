@@ -1,6 +1,7 @@
 # M1 approval workflow verification
 
 Verified on 2026-12-16 UTC against baseline `a1300dce89c15df7931f099c510e68e508592de6` (PR #30).
+The implementation under test was `de03487`. Follow-up coverage changes only tests and documentation.
 Linux, Node 24.22.3, PostgreSQL 17.12 in disposable Docker databases,
 Compose 2.40.3 and Playwright Core with system Chromium 156.
 
@@ -23,15 +24,16 @@ edits (#25, #28), and coding snapshots (#29, #30).
 | Requirement | Classification | Observed behavior and test location |
 | --- | --- | --- |
 | Human review and execution | Verified | `apps/web/integration/agent-workflow.browser.test.mjs` enters an authenticated demo workspace. Open → In Progress leaves the ticket at Open v1 through queuing. A second click while approval is blocked sends no additional request. The submitted hash equals the proposal response. Worker completion produces In Progress v2, matching the board and history after reload. |
-| Priority and comments | Verified | The browser shows normal → high, then High v3. An earlier comment survives that edit and appears once after reload. `apps/api/integration/workflow.integration.test.mjs` checks persisted previews, rows, result data, rollback and duplicate comment delivery. Appending leaves the version intact. |
+| Priority and comments | Verified | The browser approves status in light mode, then switches to dark mode for priority and comment approval. Dark mode persists across reload. The browser shows normal → high, then High v3. An earlier comment survives that edit and appears once after reload. `apps/api/integration/workflow.integration.test.mjs` checks persisted previews, rows, result data, rollback and duplicate comment delivery. Appending leaves the version intact. |
 | Authorization and isolation | Verified | The API suite exercises Admin and Manager, denies Developer, Submitter and agent approval, checks other projects and foreign IDs on action, ticket and history routes, and rejects spoofed fields, missing grants and revoked keys. Key revocation blocks new calls. Deactivation or loss of agent scope blocks queued effects. |
 | Binding and expiry | Verified | Ledger lifecycle tests check wrong and reused hashes for different changes, tampering, both approver types, database-time expiry and unknown rules. The hash covers canonical type, target, payload and preview. Identical changes can share a hash. Each approval targets a specific action and records its own event. |
 | Concurrency and atomic approval | Verified | Concurrent exact submissions resolve to one ID. Changed inputs conflict. Racing Admin and Manager requests return 200 and 409 with one winning actor, matching hash and pending job. A deferred audit exception returns 500 and leaves only the proposal, no approval timestamp or job. Retry works. The ledger also rolls back a conflicting enqueue. |
 | Strict version checks | Verified | Competing human edits have one winner. An earlier strict proposal gets 409. A change after approval yields `failed` with `stale_proposal`, preserving the edit at v2. A fresh review advances to v3. Chromium shows the failed priority change and history explanation. The PR #30 snapshot warning only describes an older coding artifact and does not govern ledger execution. |
 | Production persistence | Verified | Compose smoke confirmed the completed job and ticket after restarting API and worker. Chromium also passed the workflow against the built web image. |
 | Recovery and fencing | Verified | `apps/worker/integration/class-a.integration.test.mjs` covers competing claims, expired and superseded tokens, duplicate completion, deferred audit rollback, retry, bounded backoff, one dead letter with `needs_review`, SIGKILL recovery and graceful drain. A simulated lost result after a real commit leaves one successful audit sequence, one attempt and v2. |
+| Expiry feedback | Verified | In the worker-controlled browser test, expire the isolated demo proposal in PostgreSQL and attempt approval. The API returns 409 with `proposal_expired`. Reload shows Expired and the expiry event, with no approval control or job and no ticket change. |
 | Rejection | Partial | A live job token cannot execute a seeded rejected, proposed or expired action. There is no human reject endpoint or control. The fixture tests the execution guard only. |
-| Shared policy transition | Verified | The ledger lifecycle suite uses the same approval method for people and policies, requires a rule version and checks the recorded identity, version and staleness. |
+| Shared policy transition | Verified | The ledger lifecycle suite uses the same approval method for people and policies, requires a rule version and checks the recorded identity, version and staleness. An explicitly denied rule identity and a mismatched hash both leave the proposal pending with no approval event or job. |
 | Automatic policy selection | Not implemented | The production API authorizer accepts people only. Neither proposal route evaluates a rule list. All three actions still require review. |
 | Complete approvals screen | Partial | Review is available per ticket. Dashboard counts and board indicators do not provide the full pending-diff inbox described by FR-9. |
 | Physical connection loss during COMMIT | Not tested | The deterministic tests cover a deferred database error and loss of the result after commit. They do not sever the database connection mid-commit. |
@@ -63,6 +65,14 @@ root ownership and the unprivileged runtime user.
 The web health probe returned 403 when wget inherited a proxy for loopback.
 The same readiness URL returned 200 directly. The probe now disables proxy
 use for that local request only.
+
+## Follow-up
+
+Add an authorized reject transition that records the reviewer and never
+enqueues work. Then implement the fixed low-risk policy list at proposal
+time using the existing ledger transition. Require a versioned rule identity,
+exercise denied grants and stale inputs, and preserve explicit human review
+for actions outside the list. Keep the demo behavior explicit.
 
 ## Validation and reproduction
 
