@@ -1,4 +1,4 @@
-FROM node:24-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /app
 COPY . .
 RUN --mount=type=secret,id=npm_ca,target=/run/secrets/npm_ca \
@@ -15,7 +15,7 @@ RUN --mount=type=secret,id=npm_ca,target=/run/secrets/npm_ca \
 # Restrictive checkout modes must still allow the unprivileged worker and API to read the bundle.
 RUN chmod -R a+rX /runtime
 
-FROM node:24-alpine AS runtime
+FROM node:25-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /runtime/ ./
