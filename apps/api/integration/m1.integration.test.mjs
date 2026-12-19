@@ -20,8 +20,7 @@ async function setup(t) {
     server.close();
     await once(server, "close");
     try {
-      await pool.query("TRUNCATE projects CASCADE");
-      if ((await pool.query("SELECT to_regclass('users') AS users")).rows[0].users) await pool.query("TRUNCATE users");
+      await pool.query("TRUNCATE projects, users CASCADE");
     } finally { await pool.end(); }
   });
   const token = (id = randomUUID()) => new SignJWT({ role: "admin" })
@@ -429,4 +428,29 @@ test("project endpoint matrix denies missing, foreign human and foreign agent cr
   assert.deepEqual((await request(200, limited.key, "GET", path + ticket + "/history")).events, []);
   assert.equal((await pool.query("SELECT FROM jobs")).rowCount, 0);
   assert.equal((await pool.query("SELECT FROM actions")).rowCount, 1);
+});
+
+test("request and worker logs correlate without credentials or payloads", async (t) => {
+  const lines = [];
+  t.mock.method(console, "log", (line) => lines.push(line));
+  t.mock.method(console, "error", (line) => lines.push(line));
+  const { request, work, origin } = await setup(t);
+  const { token, input } = await register(request);
+  const { id } = await request(201, token, "POST", "/projects", { name: "Logging" });
+  const path = "/projects/" + id;
+  const { key } = await agentFor(request, path, token);
+  const ticket = await request(201, token, "POST", path + "/tickets", { title: "Not for logs" });
+  const body = randomUUID();
+  const response = await fetch(origin + path + "/actions?untrusted=" + body, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + key, "Idempotency-Key": body },
+    body: JSON.stringify({ ticketId: ticket.id, baseVersion: 1, actionType: "add_comment", payload: { body } }),
+  });
+  const action = await response.json();
+  assert.equal(await work(), true);
+  for (const secret of [input.password, input.username, token, key, body, ticket.title]) {
+    assert.ok(!lines.join("\n").includes(secret));
+  }
+  const logs = lines.map((line) => JSON.parse(line)).filter((line) => line.action_id === action.id);
+  assert.deepEqual(logs.map((line) => line.event), ["api_request", "job_claimed", "job_finished"]);
+  assert.equal(logs[0].request_id, response.headers.get("x-request-id"));
 });

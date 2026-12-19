@@ -9,9 +9,19 @@ import type { WorkflowConfig } from "./routes/workflow.ts";
 export function createApp(workflow?: WorkflowConfig) {
   const app = express();
   app.disable("x-powered-by");
-  app.use((_request, response, next) => {
+  app.use((request, response, next) => {
+    const started = performance.now();
+    const requestId = randomUUID();
+    // Never log URLs, headers, request/response bodies or principal objects.
+    if (workflow) response.once("finish", () => {
+      console.log(JSON.stringify({
+        event: "api_request", request_id: requestId, method: request.method,
+        status: response.statusCode, duration_ms: Math.round(performance.now() - started),
+        action_id: response.locals.actionId,
+      }));
+    });
     response.set({
-      "X-Request-Id": randomUUID(),
+      "X-Request-Id": requestId,
       "X-Content-Type-Options": "nosniff",
       "X-Frame-Options": "DENY",
       "Referrer-Policy": "no-referrer",

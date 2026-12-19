@@ -34,6 +34,13 @@ application does not use forwarded address headers. Keep API and database
 ports private. The production CSP permits the build's hashed appearance
 script and allows inline styles for Material UI.
 
+Keep `JEKRO_ACCOUNTS_ENABLED=false` on shared deployments. Setting it to true
+opens local registration and login, including to anonymous visitors, and is
+intended for isolated acceptance runs. The API emits request IDs and, for
+proposal and decision requests, action IDs for correlation with worker logs.
+It omits URLs, bodies and authorization headers. Do not put secrets in URLs.
+Check ingress and database logging separately.
+
 Run the operator-only queue report from the repository root:
 
 ```sh

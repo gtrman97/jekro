@@ -30,6 +30,7 @@ export interface WorkflowConfig {
 
 declare module "express-serve-static-core" {
   interface Locals {
+    actionId?: string;
     workflow: { projectId: string; principal: Principal; mayApprove: boolean; mayUpdateTickets: boolean };
   }
 }
@@ -290,6 +291,7 @@ export function workflowRoutes(config: WorkflowConfig) {
       }
       await lockDemoSession(client, principal, projectId);
     });
+    response.locals.actionId = action.id;
     response.location(`/projects/${projectId}/actions/${action.id}`).json(action);
   });
 
@@ -331,6 +333,7 @@ export function workflowRoutes(config: WorkflowConfig) {
         await checkAssignee(client, projectId, proposal.data.payload.assignee);
       }
     }, ticket.automatic && automatic.has(actionType) ? policy : undefined);
+    response.locals.actionId = action.id;
     response.location(`/projects/${projectId}/actions/${action.id}`).json(action);
   });
 
@@ -371,6 +374,7 @@ export function workflowRoutes(config: WorkflowConfig) {
       const { projectId, principal, mayApprove } = response.locals.workflow;
       if (principal.kind !== "person" || !mayApprove) throw scopeDenied();
       const actionId = resourceId(request.params.actionId);
+      response.locals.actionId = actionId;
       const approval = ApproveActionSchema.safeParse(request.body);
       if (!approval.success) throw new ApiError(400, "Invalid approval data");
       const context = {
