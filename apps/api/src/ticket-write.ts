@@ -45,6 +45,9 @@ export async function writeTicket(
     if ("create" in command) {
       const { title, description = "", acceptanceCriteria = "", priority = "normal", status = "open" } = command.create;
       const { assignee } = command.create;
+      if (assignee && (!canUpdateTickets(role) || principal.demoProjectId)) {
+        throw new ApiError(403, "Project access denied");
+      }
       if (assignee) await checkAssignee(client, projectId, assignee);
       const { rows: [created] } = await client.query<TicketDetail>(
         `INSERT INTO tickets (project_id, title, description, acceptance_criteria, priority, status,

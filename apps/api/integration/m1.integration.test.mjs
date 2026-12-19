@@ -19,7 +19,10 @@ async function setup(t) {
   t.after(async () => {
     server.close();
     await once(server, "close");
-    try { await pool.query("TRUNCATE projects CASCADE"); } finally { await pool.end(); }
+    try {
+      await pool.query("TRUNCATE projects CASCADE");
+      if ((await pool.query("SELECT to_regclass('users') AS users")).rows[0].users) await pool.query("TRUNCATE users");
+    } finally { await pool.end(); }
   });
   const token = (id = randomUUID()) => new SignJWT({ role: "admin" })
     .setProtectedHeader({ alg: "HS256" }).setSubject(id).setIssuer("jekro")
@@ -243,4 +246,81 @@ test("policy failure rolls back proposal, approval and enqueue, including on ret
   assert.equal(events[1].actorId, "m1-low-risk");
   assert.equal(events[1].details.policy_rule_version, "1");
   assert.equal(events[1].details.approved_payload_hash, one.payloadHash);
+});
+
+test("v1 roles: a Manager cannot grant Admin or demote an Admin", async (t) => {
+  const { request, fixture, pool } = await setup(t);
+  const { path, admin, manager } = await fixture();
+  const { rows: [owner] } = await pool.query(
+    "SELECT user_id FROM project_memberships WHERE project_id=$1 AND role='admin'", [path.slice(10)]);
+  await request(403, manager, "POST", path + "/members", { userId: randomUUID(), role: "admin" });
+  await request(403, manager, "PATCH", path + "/members/" + owner.user_id, { role: "developer" });
+  await request(403, manager, "DELETE", path + "/members/" + owner.user_id);
+  const members = await request(200, admin, "GET", path + "/members");
+  const target = path + "/members/" + members.find((m) => m.role === "manager").userId;
+  await request(403, manager, "PATCH", target, { role: "admin" });
+  await request(200, admin, "PATCH", target, { role: "admin" });
+  assert.equal((await request(200, manager, "GET", path + "/agents")).length, 0);
+});
+
+test("v1 visibility: a member listing excludes everyone outside the shared project", async (t) => {
+  const { request, fixture, pool } = await setup(t);
+  const { path, manager } = await fixture();
+  const other = await fixture();
+  await request(403, manager, "GET", other.path + "/members");
+  const members = await request(200, manager, "GET", path + "/members");
+  const local = await pool.query("SELECT user_id FROM project_memberships WHERE project_id=$1 ORDER BY user_id", [path.slice(10)]);
+  assert.deepEqual(members.map((m) => m.userId).sort(), local.rows.map((r) => r.user_id));
+});
+
+test("v1 assignees: only a member of the ticket project can be assigned", async (t) => {
+  const { request, fixture, pool } = await setup(t);
+  const { path, admin } = await fixture();
+  const other = await fixture();
+  const create = async (project, code) => {
+    const { rows: [person] } = await pool.query("SELECT user_id FROM project_memberships WHERE project_id=$1 LIMIT 1", [project.slice(10)]);
+    const assignee = { kind: "user", id: person.user_id };
+    const data = await request(code, admin, "POST", path + "/tickets", { title: "Issue", assignee });
+    if (code === 201) assert.deepEqual(data.assignee, assignee);
+  };
+  await create(other.path, 403);
+  await create(path, 201);
+});
+
+async function register(request) {
+  const input = { username: randomUUID(), password: randomBytes(24).toString("hex") };
+  const created = await request(201, null, "POST", "/auth/register", input);
+  return { ...created, input };
+}
+
+test("local accounts, session restoration and live membership authorization", async (t) => {
+  const { pool, request } = await setup(t);
+  const account = await register(request);
+  const { input, user } = account;
+  const { rows: [row] } = await pool.query("SELECT * FROM users WHERE id=$1", [user.id]);
+  assert.equal(row.password_hash.length, 64);
+  assert.ok(!JSON.stringify(row).includes(input.password));
+  await request(409, null, "POST", "/auth/register", input);
+  await request(401, null, "POST", "/auth/login", { ...input, password: "incorrect password" });
+  const { token } = await request(200, null, "POST", "/auth/login", input);
+  assert.deepEqual(await request(200, token, "GET", "/auth/me"), user);
+  const { id } = await request(201, token, "POST", "/projects", { name: "Test" });
+  const project = "/projects/" + id;
+  const invitee = await register(request);
+  assert.deepEqual(await request(200, invitee.token, "GET", "/projects"), []);
+  await request(403, invitee.token, "GET", project);
+  await request(201, token, "POST", project + "/members", { userId: invitee.user.id, role: "submitter" });
+  assert.deepEqual(await request(200, invitee.token, "GET", "/projects"), [{ id, name: "Test", role: "submitter" }]);
+  await request(403, invitee.token, "POST", project + "/tickets", {
+    title: "Assignment", assignee: { kind: "user", id: user.id },
+  });
+  await request(204, token, "DELETE", project + "/members/" + invitee.user.id);
+  await request(403, invitee.token, "GET", project);
+  await request(403, token, "DELETE", project + "/members/" + user.id);
+  const demo = await request(201, null, "POST", "/demo/session", {});
+  await request(403, demo.token, "POST", "/projects", { name: "Escalation" });
+  await request(403, demo.token, "GET", "/projects");
+  await request(403, demo.token, "POST", "/projects/" + demo.projectId + "/members", { userId: user.id, role: "manager" });
+  for (let i = 0; i < 15; i++) await request(400, null, "POST", "/auth/login", {});
+  await request(429, null, "POST", "/auth/login", {});
 });

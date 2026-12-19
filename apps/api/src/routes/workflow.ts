@@ -1,3 +1,5 @@
+import { registerAccountRoutes } from "./accounts.ts";
+import { registerMemberRoutes } from "./members.ts";
 import { registerAgentRoutes } from "./agents.ts";
 import { limitPeer, perMinute } from "../middleware/limits.ts";
 import type { RequestHandler } from "express";
@@ -23,6 +25,7 @@ export interface WorkflowConfig {
   pool: Pool;
   jwtSecret: Uint8Array;
   demoEnabled?: boolean;
+  accountsEnabled?: boolean;
 }
 
 declare module "express-serve-static-core" {
@@ -63,7 +66,8 @@ function previewChange(proposal: InternalProposal, ticket: { status: string; pri
   }
 }
 
-export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig) {
+export function workflowRoutes(config: WorkflowConfig) {
+  const { pool, jwtSecret, demoEnabled } = config;
   if (jwtSecret.byteLength < 32) throw new Error("JEKRO_JWT_SECRET must be at least 32 bytes");
 
   const ledger = new DefaultLedgerService(
@@ -108,6 +112,8 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
 
   const routes = Router();
   const project = Router();
+  registerAccountRoutes(routes, config);
+  registerMemberRoutes(project, pool);
   registerCodingRoutes(project, pool);
   registerAgentRoutes(project, pool);
   const agentRequests = perMinute(300);
@@ -136,6 +142,12 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     response.locals.workflow = { projectId, principal, mayApprove, mayUpdateTickets };
     next();
   }, project);
+
+  project.get("/agent", (_request, response) => {
+    const { principal } = response.locals.workflow;
+    if (principal.kind !== "agent") throw scopeDenied();
+    response.json({ id: principal.id, allowedActions: principal.allowedActions });
+  });
 
   project.get("/", async (_request, response) => {
     const { projectId, principal, mayApprove, mayUpdateTickets } = response.locals.workflow;

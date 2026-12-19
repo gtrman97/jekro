@@ -133,9 +133,9 @@ the original action ID. The ticket version stays at 2.
 
 This terminal workflow provisions human subjects, memberships and agent keys
 directly in the local database. The [browser demo](browser-demo.md) provisions
-separate reviewer sessions without operator credentials. General registration,
-login remain
-future API work. Use at least 32 random bytes of secret material for HS256,
+separate reviewer sessions without operator credentials. Operator provisioning remains available even when registration and
+login are disabled.
+Use at least 32 random bytes of secret material for HS256,
 and keep the signing secret server-side. Agent credentials are 32 random
 bytes in unpadded base64url with a `jekro_` prefix. Store the SHA-256 digest of
 the full credential. Set `agent_keys.revoked_at` to revoke future API calls,
@@ -214,3 +214,33 @@ requests per socket peer, 300 requests and 60 proposals per agent, 60 demo
 proposals per person and 10 key issues per project. A 429 includes
 Retry-After. Apply per-client limits at the trusted ingress too. Shared
 proxies share the peer budget. Never put credentials in URLs or ticket text.
+
+## Local accounts and project roles
+
+The development launcher enables local accounts. To enable them when starting
+the API directly set `JEKRO_ACCOUNTS_ENABLED=true`. The default outside the
+launcher is disabled. Enabling this flag opens registration. Use an isolated
+development instance. Disabling issuance does not invalidate signed tokens
+before their expiry. Sign out clears the current tab. No refresh or password
+recovery flow is provided.
+
+- `POST /auth/register` and `POST /auth/login` accept `username` (3–40 ASCII
+  letters, digits, underscores or hyphens, stored lowercase) and `password`
+  (12–256 characters). Passwords use Node scrypt with a random 16-byte salt,
+  N=32768, r=8 and p=3. Both return a one-hour JWT, expiry and user identity.
+  They share a 20-attempt per-peer, per-process minute limit.
+  `GET /auth/me` restores the authenticated user's ID and name.
+- `POST /projects` accepts `{"name":"Platform"}`. The human creator becomes
+  Admin in the same transaction. The server enables the fixed M1 policy
+  on these projects. `GET /projects` lists the caller's memberships.
+  Existing operator-issued human JWTs remain supported.
+- `GET /projects/:projectId/members` returns the project's user IDs, roles
+  and local usernames. Both lists use the last ID as `?after=` after 100 rows.
+  There is no global directory. Admins and Managers can POST a registered
+  user's `userId` and `role` to that collection. PATCH a member's ID with
+  `role` or DELETE the membership. Only an Admin can grant or change Admin.
+  Self-changes and removal with assigned tickets are blocked.
+- Admins, Managers and Developers can include `assignee` at ticket creation
+  using the same shape as assignment proposals. Demo sessions cannot grant
+  memberships, create projects, issue credentials or create assigned tickets.
+  The agent-only `GET /projects/:projectId/agent` reports its ID and grants.

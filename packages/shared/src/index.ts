@@ -100,6 +100,7 @@ export const HistoryCursorSchema = z.string().refine((cursor) =>
 );
 
 export const DemoSessionSchema = z.object({
+  username: z.string().optional(),
   token: z.string().min(1),
   projectId: ResourceIdSchema,
   expiresAt: z.iso.datetime(),
@@ -262,3 +263,18 @@ const grants = z.array(InternalActionSchema).max(InternalActionSchema.options.le
 export const CreateAgentSchema = z.strictObject({ name: ticketText(100).min(1), allowedActions: grants });
 export const UpdateAgentSchema = CreateAgentSchema.partial().refine((input) => Object.keys(input).length > 0);
 export const IssueKeySchema = z.strictObject({});
+
+export const AccountInputSchema = z.strictObject({
+  username: z.string().trim().toLowerCase().regex(/^[a-z0-9_-]{3,40}$/),
+  password: z.string().min(12).max(256).regex(/^[^\uD800-\uDFFF]*$/u),
+});
+export const AccountSessionSchema = z.object({
+  token: z.string().min(1), expiresAt: z.iso.datetime(),
+  user: z.object({ id: ResourceIdSchema, username: z.string() }),
+});
+export type AccountSession = z.infer<typeof AccountSessionSchema>;
+export const CreateProjectSchema = z.strictObject({ name: ticketText(100).min(1) });
+export const ProjectSchema = z.object({ id: ResourceIdSchema, name: z.string() });
+export const ProjectsSchema = z.array(ProjectSchema);
+export const RoleChangeSchema = z.strictObject({ role: z.enum(["admin", "manager", "developer", "submitter"]) });
+export const MemberSchema = RoleChangeSchema.extend({ userId: ResourceIdSchema });

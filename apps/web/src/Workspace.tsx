@@ -55,8 +55,8 @@ export function Workspace({ session, onExpired, onReset, resetPending, resetErro
         {project.data?.mayApprove && <NavLink to="/workspace/approvals"><FactCheckOutlined fontSize="small" /> Approvals</NavLink>}
       </nav>
       <div className="sidebar-profile">
-        <span className="avatar" aria-hidden="true">DR</span>
-        <div><strong>Demo reviewer</strong><small>Project manager</small></div>
+        <span className="avatar" aria-hidden="true">{session.username?.slice(0, 2).toUpperCase() ?? "DR"}</span>
+        <div><strong>{session.username ?? "Demo reviewer"}</strong><small>{session.username ? "Signed in" : "Project manager"}</small></div>
       </div>
     </aside>
 
@@ -68,9 +68,10 @@ export function Workspace({ session, onExpired, onReset, resetPending, resetErro
         </div>
         <div className="topbar-actions">
           <AppearanceToggle />
+          {session.username ? <Button size="small" onClick={onReset}>Sign out</Button> :
           <Button size="small" startIcon={<RefreshRounded />} onClick={() => setConfirmReset(true)} disabled={resetPending}>
             {resetPending ? "Resetting…" : "Reset demo"}
-          </Button>
+          </Button>}
         </div>
       </header>
       <main id="workspace-main" className="workspace-main" tabIndex={-1}>
@@ -80,7 +81,7 @@ export function Workspace({ session, onExpired, onReset, resetPending, resetErro
         {project.isPending && <Loading label="Loading project" />}
         {project.isError && <Failure error={project.error} retry={() => void project.refetch()} />}
         {project.data && <Routes>
-          <Route path="/workspace" element={<Dashboard project={project.data} />} />
+          <Route path="/workspace" element={<Dashboard project={project.data} demo={!session.username} />} />
           {project.data.mayApprove && <Route path="/workspace/approvals" element={
             <PendingReviews key={session.projectId} session={session} onExpired={onExpired} disabled={resetPending || project.isError} />
           } />}
@@ -127,10 +128,10 @@ function Failure({ error, retry }: { error: Error; retry: () => void }) {
   </Alert>;
 }
 
-function Dashboard({ project }: { project: ProjectOverview }) {
+function Dashboard({ project, demo }: { project: ProjectOverview; demo: boolean }) {
   return <>
     <header className="project-hero">
-      <div className="hero-kicker"><FolderOpenOutlined fontSize="small" /> Demo project</div>
+      <div className="hero-kicker"><FolderOpenOutlined fontSize="small" /> {demo ? "Demo project" : "Project"}</div>
       <h1>{project.name}</h1>
       <p>Track engineering tickets and see where agent work needs review.</p>
     </header>
