@@ -32,9 +32,11 @@ export const TicketFieldsSchema = z.strictObject({
   priority: TicketPrioritySchema,
   status: TicketStatusSchema,
 });
+export const ResourceIdSchema = z.uuid().transform((id) => id.toLowerCase());
+export const AssigneeSchema = z.strictObject({ kind: z.enum(["user", "agent"]), id: ResourceIdSchema });
 export const CreateTicketSchema = TicketFieldsSchema.partial({
   description: true, acceptanceCriteria: true, priority: true, status: true,
-});
+}).extend({ assignee: AssigneeSchema.optional() });
 export type CreateTicket = z.infer<typeof CreateTicketSchema>;
 export const EditTicketSchema = TicketFieldsSchema.extend({
   expectedVersion: UpdateTicketStatusSchema.shape.expectedVersion,
@@ -47,16 +49,24 @@ export const AddTicketCommentPayloadSchema = z.strictObject({
     .refine((body) => body.trim().length > 0 && !body.includes("\u0000")),
 });
 
-export const InternalActionSchema = z.enum(["set_status", "set_priority", "add_comment"]);
+export const InternalActionSchema = z.enum([
+  "set_status", "set_priority", "add_comment", "assign_ticket", "close_ticket", "create_subticket",
+]);
 export type InternalAction = z.infer<typeof InternalActionSchema>;
 
 export const internalActions = {
+  assign_ticket: { staleness: "strict", effectClass: "reversible" },
+  close_ticket: { staleness: "strict", effectClass: "reversible" },
+  create_subticket: { staleness: "none", effectClass: "compensatable" },
   set_status: SetStatusAction,
   set_priority: { staleness: "strict", effectClass: "reversible" },
   add_comment: { staleness: "none", effectClass: "compensatable" },
 } as const;
 
 export const internalPayloads = {
+  assign_ticket: z.strictObject({ assignee: AssigneeSchema }),
+  close_ticket: z.strictObject({ reason: ticketText(500).min(1) }),
+  create_subticket: z.strictObject({ title: ticketText(200).min(1) }),
   set_status: SetTicketStatusPayloadSchema.strict(),
   set_priority: SetTicketPriorityPayloadSchema,
   add_comment: AddTicketCommentPayloadSchema,
@@ -73,6 +83,9 @@ export const ProposeStatusSchema = z.strictObject({
 
 export const ProposeInternalActionSchema = z.discriminatedUnion("actionType", [
   ProposeStatusSchema,
+  z.strictObject({ ...proposalTarget, actionType: z.literal("assign_ticket"), payload: internalPayloads.assign_ticket }),
+  z.strictObject({ ...proposalTarget, actionType: z.literal("close_ticket"), payload: internalPayloads.close_ticket }),
+  z.strictObject({ ...proposalTarget, actionType: z.literal("create_subticket"), payload: internalPayloads.create_subticket }),
   z.strictObject({ ...proposalTarget, actionType: z.literal("set_priority"), payload: internalPayloads.set_priority }),
   z.strictObject({ ...proposalTarget, actionType: z.literal("add_comment"), payload: internalPayloads.add_comment }),
 ]);
@@ -82,7 +95,6 @@ export const ApproveActionSchema = z.strictObject({
   payloadHash: z.string().regex(/^[0-9a-f]{64}$/),
 });
 
-export const ResourceIdSchema = z.uuid().transform((id) => id.toLowerCase());
 export const HistoryCursorSchema = z.string().refine((cursor) =>
   /^(0|[1-9][0-9]{0,18})$/.test(cursor) && BigInt(cursor) <= 9_223_372_036_854_775_807n,
 );
@@ -104,6 +116,8 @@ export const TicketSummarySchema = z.object({
 export type TicketSummary = z.infer<typeof TicketSummarySchema>;
 
 export const TicketDetailSchema = TicketSummarySchema.extend({
+  assignee: AssigneeSchema.optional(),
+  parentId: ResourceIdSchema.optional(),
   description: z.string(),
   acceptanceCriteria: z.string(),
 });
@@ -129,7 +143,7 @@ export type ProjectOverview = z.infer<typeof ProjectOverviewSchema>;
 
 export const RunDemoAgentSchema = z.strictObject({
   expectedVersion: UpdateTicketStatusSchema.shape.expectedVersion,
-  actionType: InternalActionSchema.default("set_status"),
+  actionType: InternalActionSchema.extract(["set_status", "set_priority", "add_comment"]).default("set_status"),
 });
 
 const actionStatus = z.enum([
@@ -155,6 +169,21 @@ export const TicketAgentWorkflowSchema = z.object({
   agent: z.object({ id: ResourceIdSchema, name: z.string(), allowedActions: z.array(z.string()) }).nullable(),
   proposals: z.array(z.discriminatedUnion("actionType", [
     proposalSummary.extend({
+      actionType: z.literal("assign_ticket"),
+      payload: internalPayloads.assign_ticket,
+      preview: z.object({ assignee: z.object({ from: AssigneeSchema.nullable(), to: AssigneeSchema }) }),
+    }),
+    proposalSummary.extend({
+      actionType: z.literal("close_ticket"),
+      payload: internalPayloads.close_ticket,
+      preview: z.object({ status: z.object({ from: TicketStatusSchema, to: z.literal("done") }), reason: z.string() }),
+    }),
+    proposalSummary.extend({
+      actionType: z.literal("create_subticket"),
+      payload: internalPayloads.create_subticket,
+      preview: internalPayloads.create_subticket,
+    }),
+    proposalSummary.extend({
       actionType: z.literal("set_status"),
       payload: internalPayloads.set_status,
       preview: z.object({ status: z.object({ from: TicketStatusSchema }) }),
@@ -173,6 +202,13 @@ export const TicketAgentWorkflowSchema = z.object({
 });
 export type TicketAgentWorkflow = z.infer<typeof TicketAgentWorkflowSchema>;
 
+export const PendingReviewsSchema = z.object({
+  proposals: z.array(TicketAgentWorkflowSchema.shape.proposals.element.and(z.object({
+    ticketId: ResourceIdSchema, ticketTitle: z.string(),
+  }))),
+  nextCursor: ResourceIdSchema.nullable(),
+});
+
 export const RecentTicketHistorySchema = z.object({
   events: z.array(z.object({
     id: HistoryCursorSchema,
@@ -183,7 +219,8 @@ export const RecentTicketHistorySchema = z.object({
     actionType: z.string(),
     createdAt: z.iso.datetime(),
     result: z.object({ status: TicketStatusSchema.optional(), priority: TicketPrioritySchema.optional(),
-      body: z.string().optional() }).nullable().optional(),
+      body: z.string().optional(), reason: z.string().optional(), assignee: AssigneeSchema.optional(),
+      childId: ResourceIdSchema.optional(), title: z.string().optional() }).nullable().optional(),
     details: z.object({ cause: z.string().optional() }).nullable(),
   })),
   hasMore: z.boolean(),

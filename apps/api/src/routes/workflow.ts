@@ -10,11 +10,11 @@ import {
   CreateTicketSchema, EditTicketSchema, TicketSummarySchema, RunDemoAgentSchema, UpdateTicketStatusSchema, internalActions, internalPayloads,
 } from "@jekro/shared";
 import type { InternalProposal, ProjectOverview } from "@jekro/shared";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { lockTicketVersionForApproval } from "../approval-target.ts";
 import { authenticate, canApprove, canUpdateTickets, lockDemoSession, projectRole, recheckProposalAgent } from "../auth.ts";
 import { findDemoAgent } from "../demo-agent.ts";
-import { ticketColumns, writeTicket } from "../ticket-write.ts";
+import { assigneeExpression, checkAssignee, ticketColumns, ticketDetail, writeTicket } from "../ticket-write.ts";
 import type { Principal } from "../auth.ts";
 import { ApiError } from "../middleware/errors.ts";
 import { credentialPattern, jsonBody } from "../middleware/json.ts";
@@ -38,13 +38,27 @@ function resourceId(value: unknown) {
 }
 
 const scopeDenied = () => new ApiError(403, "Project access denied");
+const proposalColumns = `a.id, a.action_type AS "actionType", a.state AS status, a.payload, a.preview, a.payload_hash AS "payloadHash",
+  a.base_version AS "baseVersion", agent.name AS "proposerName",
+  to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
+  to_char(a.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "expiresAt",
+  to_char(a.approved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "approvedAt",
+  a.expires_at <= statement_timestamp() AS expired,
+  CASE WHEN j.status = 'running' AND j.lease_expires_at <= statement_timestamp()
+    THEN 'pending' ELSE j.status END AS "jobStatus"`;
 const historyPageSize = 100;
 const supportedActions = InternalActionSchema.options;
 
-function previewChange(proposal: InternalProposal, ticket: { status: string; priority: string }): JsonValue {
+const policy = { actorId: "m1-low-risk", policyVersion: "1" };
+const automatic = new Set(["add_comment", "set_priority", "set_status", "assign_ticket"]);
+
+function previewChange(proposal: InternalProposal, ticket: { status: string; priority: string; assignee?: JsonValue }): JsonValue {
   switch (proposal.actionType) {
     case "set_status": return { status: { from: ticket.status, to: proposal.payload.status } };
     case "set_priority": return { priority: { from: ticket.priority, to: proposal.payload.priority } };
+    case "assign_ticket": return { assignee: { from: ticket.assignee ?? null, to: proposal.payload.assignee } };
+    case "close_ticket": return { status: { from: ticket.status, to: "done" }, reason: proposal.payload.reason };
+    case "create_subticket":
     case "add_comment": return proposal.payload;
   }
 }
@@ -56,18 +70,31 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     pool,
     {
       async authorizeApproval(client, actionId, projectId, context) {
-        if (context.actorType !== "person" ||
+        if (context.actorType === "person" &&
             !canApprove(await projectRole(client, projectId, context.actorId, true))) {
           throw scopeDenied();
         }
-        const { rows: [agent] } = await client.query<{ permitted: boolean }>(
-          `SELECT a.is_active AND p.action_type = ANY(a.allowed_action_types) AS permitted
+        const { rows: [agent] } = await client.query<{
+          permitted: boolean; type: string; automatic: boolean; payload: unknown;
+        }>(
+          `SELECT a.is_active AND p.action_type = ANY(a.allowed_action_types) AS permitted,
+                   p.action_type AS type, pr.m1_auto_approve AS automatic, p.payload
            FROM actions p JOIN agents a ON (a.project_id, a.id) = (p.project_id, p.proposed_by_agent_id)
+           JOIN projects pr ON pr.id=p.project_id
            WHERE p.project_id = $1 AND p.id = $2 AND p.action_type = ANY($3::text[])
-           FOR SHARE OF a`,
+           FOR SHARE OF a, pr`,
           [projectId, actionId, supportedActions],
         );
         if (!agent?.permitted) throw scopeDenied();
+        if (context.actorType === "policy" && (context.actorId !== policy.actorId ||
+            context.policyVersion !== policy.policyVersion || !agent.automatic || !automatic.has(agent.type))) {
+          throw scopeDenied();
+        }
+        if (agent.type === "assign_ticket") {
+          const assignment = internalPayloads.assign_ticket.safeParse(agent.payload);
+          if (!assignment.success) throw scopeDenied();
+          await checkAssignee(client, projectId, assignment.data.assignee);
+        }
       },
     },
     lockTicketVersionForApproval,
@@ -153,7 +180,7 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
       [projectId, resourceId(request.params.ticketId)],
     );
     if (!ticket) throw new ApiError(404, "Ticket not found");
-    response.json(ticket);
+    response.json(ticketDetail(ticket));
   });
 
   project.post("/tickets", ...jsonBody, async (request, response) => {
@@ -188,17 +215,11 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     if (principal.kind !== "person") throw scopeDenied();
     const ticketId = resourceId(request.params.ticketId);
     const { rows: [workflow] } = await pool.query(
-      `SELECT jsonb_build_object('id', t.id, 'title', t.title, 'status', t.status, 'priority', t.priority, 'version', t.version,
-                'description', t.description, 'acceptanceCriteria', t.acceptance_criteria) AS ticket,
+      `SELECT jsonb_strip_nulls(jsonb_build_object('id', t.id, 'title', t.title, 'status', t.status, 'priority', t.priority, 'version', t.version,
+                'description', t.description, 'acceptanceCriteria', t.acceptance_criteria,
+                'assignee', ${assigneeExpression}, 'parentId', t.parent_id)) AS ticket,
               (SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY p."createdAt" DESC, p.id DESC), '[]') FROM (
-                SELECT a.id, a.action_type AS "actionType", a.state AS status, a.payload, a.preview, a.payload_hash AS "payloadHash",
-                       a.base_version AS "baseVersion", agent.name AS "proposerName",
-                       to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
-                       to_char(a.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "expiresAt",
-                       to_char(a.approved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "approvedAt",
-                       a.expires_at <= statement_timestamp() AS expired,
-                       CASE WHEN j.status = 'running' AND j.lease_expires_at <= statement_timestamp()
-                         THEN 'pending' ELSE j.status END AS "jobStatus"
+                SELECT ${proposalColumns}
                 FROM actions a JOIN agents agent ON (agent.project_id, agent.id) = (a.project_id, a.proposed_by_agent_id)
                 LEFT JOIN jobs j ON j.action_id = a.id
                 WHERE a.project_id = t.project_id AND a.ticket_id = t.id AND a.action_type = ANY($3::text[])
@@ -272,9 +293,13 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     if (!principal.allowedActions.includes(actionType)) throw scopeDenied();
 
     // Retries reuse the original preview even after the worker changes the ticket.
-    const { rows: [ticket] } = await pool.query<{ status: string; priority: string; version: number; originalPreview: JsonValue | null }>(
-      `SELECT t.status, t.priority, t.version, a.preview AS "originalPreview"
-       FROM tickets t LEFT JOIN actions a ON a.project_id = t.project_id AND a.ticket_id = t.id
+    const { rows: [ticket] } = await pool.query<{
+      status: string; priority: string; version: number; assignee: JsonValue; automatic: boolean;
+      originalPreview: JsonValue | null;
+    }>(
+      `SELECT t.status, t.priority, t.version, ${assigneeExpression} AS assignee,
+              p.m1_auto_approve AS automatic, a.preview AS "originalPreview"
+       FROM tickets t JOIN projects p ON p.id=t.project_id LEFT JOIN actions a ON a.project_id = t.project_id AND a.ticket_id = t.id
           AND a.proposed_by_agent_id = $3 AND a.idempotency_key = $4
        WHERE t.project_id = $1 AND t.id = $2`,
       [projectId, ticketId, principal.id, key],
@@ -288,8 +313,31 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     const action = await ledger.proposeAction({
       projectId, agentId: principal.id, idempotencyKey: key, actionType,
       targetId: ticketId, baseVersion, payload, preview,
-    }, (client) => recheckProposalAgent(client, principal, projectId, actionType, demoEnabled));
+    }, async (client) => {
+      await recheckProposalAgent(client, principal, projectId, actionType, demoEnabled);
+      if (!ticket.originalPreview && proposal.data.actionType === "assign_ticket") {
+        await checkAssignee(client, projectId, proposal.data.payload.assignee);
+      }
+    }, ticket.automatic && automatic.has(actionType) ? policy : undefined);
     response.location(`/projects/${projectId}/actions/${action.id}`).json(action);
+  });
+
+  project.get("/actions", async (request, response) => {
+    const { projectId, principal, mayApprove } = response.locals.workflow;
+    if (principal.kind !== "person" || !mayApprove) throw scopeDenied();
+    if (request.query.state !== "proposed") throw new ApiError(400, "Expected state=proposed");
+    const after = request.query.after === undefined ? null : resourceId(request.query.after);
+    const { rows } = await pool.query<{ id: string }>(
+      `SELECT ${proposalColumns}, t.id AS "ticketId", t.title AS "ticketTitle"
+       FROM actions a JOIN tickets t ON (t.project_id,t.id)=(a.project_id,a.ticket_id)
+       JOIN agents agent ON (agent.project_id,agent.id)=(a.project_id,a.proposed_by_agent_id)
+       LEFT JOIN jobs j ON j.action_id=a.id
+       WHERE a.project_id=$1 AND a.state='proposed' AND a.expires_at > statement_timestamp()
+         AND (a.staleness_rule='none' OR (a.staleness_rule='strict' AND a.base_version=t.version))
+         AND a.action_type=ANY($2::text[]) AND ($3::uuid IS NULL OR a.id>$3)
+       ORDER BY a.id LIMIT 51`, [projectId, supportedActions, after],
+    );
+    response.json({ proposals: rows.slice(0, 50), nextCursor: rows.length > 50 ? rows[49]?.id : null });
   });
 
   project.get("/actions/:actionId", async (request, response) => {
@@ -306,17 +354,24 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     response.json(action);
   });
 
-  project.post("/actions/:actionId/approve", ...jsonBody, async (request, response) => {
-    const { projectId, principal, mayApprove } = response.locals.workflow;
-    if (principal.kind !== "person" || !mayApprove) throw scopeDenied();
-    const actionId = resourceId(request.params.actionId);
-    const approval = ApproveActionSchema.safeParse(request.body);
-    if (!approval.success) throw new ApiError(400, "Invalid approval data");
-    const action = await ledger.approveAction(actionId, {
-      projectId, actorType: "person", actorId: principal.id, approvedPayloadHash: approval.data.payloadHash,
-    }, principal.demoProjectId ? (client) => lockDemoSession(client, principal, projectId) : undefined);
-    response.json(action);
-  });
+  for (const decision of ["approve", "reject"]) {
+    project.post(`/actions/:actionId/${decision}`, ...jsonBody, async (request, response) => {
+      const { projectId, principal, mayApprove } = response.locals.workflow;
+      if (principal.kind !== "person" || !mayApprove) throw scopeDenied();
+      const actionId = resourceId(request.params.actionId);
+      const approval = ApproveActionSchema.safeParse(request.body);
+      if (!approval.success) throw new ApiError(400, "Invalid approval data");
+      const context = {
+        projectId, actorType: "person" as const, actorId: principal.id, approvedPayloadHash: approval.data.payloadHash,
+      };
+      const session = principal.demoProjectId
+        ? (client: PoolClient) => lockDemoSession(client, principal, projectId) : undefined;
+      const action = decision === "approve"
+        ? await ledger.approveAction(actionId, context, session)
+        : await ledger.rejectAction(actionId, context, session);
+      response.json(action);
+    });
+  }
 
   project.get("/tickets/:ticketId/history", async (request, response) => {
     const { projectId, principal } = response.locals.workflow;

@@ -1,6 +1,6 @@
 import type { InternalAction } from "@jekro/shared";
 import {
-  CodingExecutionSchema, CodingHistorySchema, TicketDetailSchema, DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema, TicketSummarySchema,
+  PendingReviewsSchema, CodingExecutionSchema, CodingHistorySchema, TicketDetailSchema, DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema, TicketSummarySchema,
 } from "@jekro/shared";
 import type { CreateTicket, DemoSession, EditTicket, UpdateTicketStatus } from "@jekro/shared";
 
@@ -86,8 +86,15 @@ export function runDemoAgent(session: DemoSession, ticketId: string, expectedVer
   return postWorkflow(session, `tickets/${encodeURIComponent(ticketId)}/run-demo-agent`, { expectedVersion, actionType });
 }
 
-export function approveProposal(session: DemoSession, actionId: string, payloadHash: string) {
-  return postWorkflow(session, `actions/${encodeURIComponent(actionId)}/approve`, { payloadHash });
+export async function readPending(session: DemoSession, signal: AbortSignal, after: string | null) {
+  const cursor = after ? "&after=" + encodeURIComponent(after) : "";
+  return PendingReviewsSchema.parse(await json(`/projects/${session.projectId}/actions?state=proposed${cursor}`, {
+    signal, headers: { Authorization: `Bearer ${session.token}` },
+  }));
+}
+
+export function decideProposal(session: DemoSession, actionId: string, payloadHash: string, decision: "approve" | "reject") {
+  return postWorkflow(session, `actions/${encodeURIComponent(actionId)}/${decision}`, { payloadHash });
 }
 
 export async function saveTicket(session: DemoSession, fields: CreateTicket | EditTicket, id?: string) {

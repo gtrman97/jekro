@@ -1,10 +1,29 @@
 import type { CreateTicket, EditTicket, TicketDetail, UpdateTicketStatus } from "@jekro/shared";
-import type { Pool } from "pg";
+import { InternalActionSchema } from "@jekro/shared";
+import type { Pool, PoolClient } from "pg";
 import { canUpdateTickets, lockDemoSession, projectRole } from "./auth.ts";
 import type { Principal } from "./auth.ts";
 import { ApiError } from "./middleware/errors.ts";
 
-export const ticketColumns = 'id, title, status, priority, version, description, acceptance_criteria AS "acceptanceCriteria"';
+export const assigneeExpression = `CASE
+  WHEN assigned_user_id IS NOT NULL THEN jsonb_build_object('kind','user','id',assigned_user_id)
+  WHEN assigned_agent_id IS NOT NULL THEN jsonb_build_object('kind','agent','id',assigned_agent_id)
+END`;
+export const ticketColumns = `id, title, status, priority, version, description, acceptance_criteria AS "acceptanceCriteria",
+  ${assigneeExpression} AS assignee, parent_id AS "parentId"`;
+
+// Keep the existing JSON shape for unassigned, top-level tickets.
+export function ticketDetail({ assignee, parentId, ...fields }: TicketDetail): TicketDetail {
+  return { ...fields, ...(assignee && { assignee }), ...(parentId && { parentId }) };
+}
+
+export async function checkAssignee(client: PoolClient, project: string, assignee: NonNullable<CreateTicket["assignee"]>) {
+  const { rows: [row] } = await client.query<{ allowed: boolean }>(
+    "SELECT lock_ticket_assignee($1,$2,$3,$4) AS allowed",
+    [project, assignee.kind, assignee.id, InternalActionSchema.options],
+  );
+  if (!row?.allowed) throw new ApiError(403, "Invalid project assignee");
+}
 
 export async function writeTicket(
   pool: Pool,
@@ -25,10 +44,14 @@ export async function writeTicket(
     let ticket: TicketDetail;
     if ("create" in command) {
       const { title, description = "", acceptanceCriteria = "", priority = "normal", status = "open" } = command.create;
+      const { assignee } = command.create;
+      if (assignee) await checkAssignee(client, projectId, assignee);
       const { rows: [created] } = await client.query<TicketDetail>(
-        `INSERT INTO tickets (project_id, title, description, acceptance_criteria, priority, status)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING ${ticketColumns}`,
-        [projectId, title, description, acceptanceCriteria, priority, status],
+        `INSERT INTO tickets (project_id, title, description, acceptance_criteria, priority, status,
+           assigned_user_id, assigned_agent_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${ticketColumns}`,
+        [projectId, title, description, acceptanceCriteria, priority, status,
+          assignee?.kind === "user" ? assignee.id : null, assignee?.kind === "agent" ? assignee.id : null],
       );
       if (!created) throw new Error("Ticket was not inserted");
       ticket = created;
@@ -55,7 +78,7 @@ export async function writeTicket(
       ticket = changed ?? current;
     }
     await client.query("COMMIT");
-    return ticket;
+    return ticketDetail(ticket);
   } catch (error) {
     try {
       await client.query("ROLLBACK");

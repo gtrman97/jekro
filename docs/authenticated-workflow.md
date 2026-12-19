@@ -28,11 +28,23 @@ are limited to their granted action types.
 | `POST /actions/:actionId/approve` | Admin or Manager only. Send `{"payloadHash":"…"}` using the reviewed action's hash. Returns the approved action. A repeated approval returns 409 and creates no additional job. |
 | `GET /tickets/:ticketId/history?after=<cursor>` | Returns up to 100 events in ascending event ID order with actor, transition, details and successful execution result. Omit `after` for the first page and use `nextCursor` for the following page when present. |
 
-The same proposal endpoint supports the following actions. Every registered
-action requires a human approval in the current implementation.
+The same proposal endpoint supports six Class A actions. In projects created
+through the API, policy `m1-low-risk` version 1 approves status, priority,
+assignment and comment. Migration 0015 preserves manual review in existing
+and seeded demo projects. Closing and child creation always need a person.
+Policy decisions run inside the proposal transaction. Each decision checks
+the grant and reviewed hash before writing the event and any job.
+
+Reviewers can page through current proposals at
+`GET /actions?state=proposed&after=<last ID>` (omit after initially).
+`POST /actions/:actionId/reject` takes the same hash as approval. A rejection
+records the reviewer and never enqueues work.
 
 | Action | Payload | Review and execution |
 | --- | --- | --- |
+| `assign_ticket` | `{"assignee":{"kind":"user","id":"…"}}` | Use a project member or an active project agent with a supported grant (`kind: agent`). Strict version and locked assignee checks. |
+| `close_ticket` | `{"reason":"Suspected duplicate"}` | Strict change to Done with a reason. Status proposals cannot set Done. |
+| `create_subticket` | `{"title":"Verify reproduction"}` | Creates one Open child under the target. Later parent edits do not invalidate it. |
 | `set_status` | `{"status":"in_progress"}` | Preview shows old and new status. Approval and execution check the ticket version. |
 | `set_priority` | `{"priority":"high"}` | Accepts `low`, `normal`, `high`, and `urgent`. Preview shows old and new priority. Approval and execution check the ticket version. |
 | `add_comment` | `{"body":"Confirm customer impact."}` | Preview shows the exact nonblank comment, up to 2,000 UTF-16 code units. Proposing requires the current ticket version. Once proposed, the comment can be approved and appended across later ticket changes. The effect leaves the version intact. |

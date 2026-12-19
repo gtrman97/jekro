@@ -124,3 +124,123 @@ test("key issuance and proposals are throttled across credentials", async (t) =>
   for (let i = 0; i < 60; i++) await request(400, tokens[i % 10], "POST", path + "/actions", {});
   await request(429, tokens[0], "POST", path + "/actions", {});
 });
+
+const grants = ["set_status", "assign_ticket", "close_ticket", "create_subticket", "add_comment", "set_priority"];
+async function agentFor(request, path, admin, allowedActions = grants) {
+  const { id } = await request(201, admin, "POST", path + "/agents", { name: "Triage", allowedActions });
+  const { key } = await request(201, admin, "POST", path + "/agents/" + id + "/keys", {});
+  return { id, key };
+}
+
+test("assignment, closure and child tickets use scoped, fenced decisions", async (t) => {
+  const { request, fixture, pool, work, origin } = await setup(t);
+  const { path, admin, manager } = await fixture();
+  const other = await fixture();
+  const { key } = await agentFor(request, path, admin);
+  const target = await agentFor(request, path, admin);
+  const foreign = await agentFor(request, other.path, other.admin);
+  const membership = async (project) => (await pool.query(
+    "SELECT user_id FROM project_memberships WHERE project_id=$1 AND role='manager'", [project.slice(10)],
+  )).rows[0].user_id;
+  const user = { kind: "user", id: await membership(path) };
+  const agent = { kind: "agent", id: target.id };
+  const { id } = await request(201, admin, "POST", path + "/tickets", { title: "Parent" });
+  const ticket = path + "/tickets/" + id;
+  const actions = path + "/actions";
+  const propose = (type, payload, baseVersion, status = 200, token = randomUUID()) =>
+    request(status, key, "POST", actions, { actionType: type, ticketId: id, payload, baseVersion }, token);
+  const review = (p, decision = "approve", code = 200, actor = manager) =>
+    request(code, actor, "POST", actions + "/" + p.id + "/" + decision, { payloadHash: p.payloadHash });
+
+  for (const assignee of [{ kind: "agent", id: foreign.id }, { kind: "user", id: await membership(other.path) }]) {
+    await request(403, admin, "POST", path + "/tickets", { title: "Invalid", assignee });
+    await propose("assign_ticket", { assignee }, 1, 403);
+    const column = assignee.kind === "agent" ? "assigned_agent_id" : "assigned_user_id";
+    await assert.rejects(pool.query(`UPDATE tickets SET ${column}=$1 WHERE id=$2`, [assignee.id, id]), { code: "23503" });
+  }
+  await assert.rejects(pool.query("UPDATE tickets SET assigned_user_id=$1, assigned_agent_id=$2 WHERE id=$3",
+    [user.id, agent.id, id]), { code: "23514" });
+  await propose("set_status", { status: "done" }, 1, 400);
+  await propose("close_ticket", { reason: "duplicate", status: "open" }, 1, 400);
+  await propose("create_subticket", { title: " " }, 1, 400);
+  const close = await propose("close_ticket", { reason: "Duplicate" }, 1);
+  await review(close, "reject", 403, key);
+  await review(close, "reject", 403, other.admin);
+  await review({ ...close, payloadHash: "0".repeat(64) }, "reject", 409);
+  await review(close, "reject");
+  await review(close, "reject", 409);
+  await review(close, "approve", 409);
+  assert.equal(await work(), false);
+  const rejected = (await request(200, admin, "GET", ticket + "/history")).events.at(-1);
+  assert.equal(rejected.actorId, user.id);
+  assert.equal(rejected.eventType, "action_rejected");
+  assert.equal(rejected.details.rejected_payload_hash, close.payloadHash);
+
+  const child = await propose("create_subticket", { title: "Investigate" }, 1, 200, "child");
+  const expired = await propose("close_ticket", { reason: "Expired" }, 1);
+  await pool.query("UPDATE actions SET expires_at=now() WHERE id=$1", [expired.id]);
+  assert.equal((await review(expired, "reject", 409)).code, "proposal_expired");
+  const stale = await propose("close_ticket", { reason: "Stale" }, 1);
+  await review(await propose("assign_ticket", { assignee: user }, 1));
+  assert.equal(await work(), true);
+  assert.deepEqual((await request(200, admin, "GET", ticket)).assignee, user);
+  assert.equal((await review(stale, "approve", 409)).code, "stale_proposal");
+  await review(child);
+  assert.equal(await work(), true);
+  const retry = await propose("create_subticket", { title: "Investigate" }, 1, 200, "child");
+  assert.equal(retry.id, child.id);
+  const { result } = await request(200, admin, "GET", actions + "/" + child.id);
+  assert.equal((await request(200, admin, "GET", path + "/tickets/" + result.childId)).parentId, id);
+  assert.equal((await pool.query("SELECT FROM tickets WHERE parent_id=$1", [id])).rowCount, 1);
+
+  await pool.query("UPDATE projects SET m1_auto_approve=true WHERE id=$1", [path.slice(10)]);
+  const assignment = await propose("assign_ticket", { assignee: agent }, 2);
+  assert.equal(assignment.status, "approved");
+  await request(204, admin, "DELETE", path + "/agents/" + agent.id);
+  assert.equal(await work(), true);
+  assert.equal((await request(200, manager, "GET", actions + "/" + assignment.id)).status, "failed");
+  assert.deepEqual((await request(200, admin, "GET", ticket)).assignee, user);
+
+  const race = await propose("close_ticket", { reason: "Race" }, 2);
+  assert.equal(race.status, "proposed");
+  const results = await Promise.all(["approve", "reject"].map((decision) =>
+    fetch(origin + actions + "/" + race.id + "/" + decision, { method: "POST",
+      headers: { Authorization: "Bearer " + admin, "Content-Type": "application/json" },
+      body: JSON.stringify({ payloadHash: race.payloadHash }) })));
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  const approved = (await results.find((r) => r.ok).json()).status === "approved";
+  assert.equal(await work(), approved);
+  assert.equal((await request(200, admin, "GET", ticket)).status, approved ? "done" : "open");
+  assert.equal((await pool.query("SELECT FROM action_events WHERE action_id=$1 AND from_state='proposed'", [race.id])).rowCount, 1);
+});
+
+test("policy failure rolls back proposal, approval and enqueue, including on retry", async (t) => {
+  const { request, fixture, pool, work } = await setup(t);
+  const { path, admin } = await fixture();
+  await pool.query("UPDATE projects SET m1_auto_approve=true WHERE id=$1", [path.slice(10)]);
+  const { key } = await agentFor(request, path, admin);
+  const { id } = await request(201, admin, "POST", path + "/tickets", { title: "Policy" });
+  const propose = (status) => request(status, key, "POST", path + "/actions", {
+    ticketId: id, actionType: "set_status", payload: { status: "in_review" }, baseVersion: 1,
+  }, "automatic");
+  await pool.query(`CREATE FUNCTION test_block_enqueue() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'simulated queue failure'; END $$;
+    CREATE TRIGGER test_block_enqueue BEFORE INSERT ON jobs FOR EACH ROW EXECUTE FUNCTION test_block_enqueue()`);
+  try {
+    await propose(500);
+    for (const table of ["actions", "action_events", "jobs"]) assert.equal((await pool.query("SELECT FROM " + table)).rowCount, 0);
+  } finally {
+    await pool.query("DROP FUNCTION test_block_enqueue() CASCADE");
+  }
+  const [one, two] = await Promise.all([propose(200), propose(200)]);
+  assert.deepEqual(one, two);
+  assert.equal(one.status, "approved");
+  assert.equal(await work(), true);
+  assert.equal(await work(), false);
+  const { events } = await request(200, admin, "GET", path + "/tickets/" + id + "/history");
+  assert.equal(events.length, 4);
+  assert.equal(events[1].actorType, "policy");
+  assert.equal(events[1].actorId, "m1-low-risk");
+  assert.equal(events[1].details.policy_rule_version, "1");
+  assert.equal(events[1].details.approved_payload_hash, one.payloadHash);
+});
