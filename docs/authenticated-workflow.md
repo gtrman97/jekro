@@ -122,7 +122,7 @@ the original action ID. The ticket version stays at 2.
 This terminal workflow provisions human subjects, memberships and agent keys
 directly in the local database. The [browser demo](browser-demo.md) provisions
 separate reviewer sessions without operator credentials. General registration,
-login and agent administration remain
+login remain
 future API work. Use at least 32 random bytes of secret material for HS256,
 and keep the signing secret server-side. Agent credentials are 32 random
 bytes in unpadded base64url with a `jekro_` prefix. Store the SHA-256 digest of
@@ -179,3 +179,26 @@ an authorized read, bind review to that snapshot and recheck the version
 before dispatch. Pass text as untrusted JSON data to the SDK. Keep repository
 selection, credentials, tools, sandbox limits and approval policy under
 independent server control. Ticket content cannot grant capabilities.
+
+## Admin agent management
+
+Use a non-demo Admin JWT and the project prefix above. All writes recheck
+membership inside the transaction. Agent and key lists return at most 100
+items ordered by ID. Pass the last ID as `?after=` for the next page.
+
+- `POST /agents` takes `{"name":"Triage","allowedActions":["add_comment"]}`.
+  `PATCH /agents/:agentId` replaces the supplied name or grants. An empty
+  grant list denies all agent access. `GET /agents` includes inactive rows.
+- `POST /agents/:agentId/keys` takes `{}`. Save the returned `key` securely
+  at issuance. `GET /agents/:agentId/keys` exposes only ID, prefix and
+  revocation time. Migration 0014 gives legacy digests an ID and null prefix.
+  Rotate by issuing a replacement and revoking the old ID.
+- `DELETE /agents/:agentId/keys/:keyId` blocks future use of that credential.
+  To stop queued jobs, remove the grant or use `DELETE /agents/:agentId`
+  to permanently deactivate the principal and revoke every key. History stays.
+
+The API uses fixed per-minute windows per process, with 1,200 project
+requests per socket peer, 300 requests and 60 proposals per agent, 60 demo
+proposals per person and 10 key issues per project. A 429 includes
+Retry-After. Apply per-client limits at the trusted ingress too. Shared
+proxies share the peer budget. Never put credentials in URLs or ticket text.

@@ -219,3 +219,9 @@ export const CodingExecutionSchema = z.strictObject({
   result: CodingResultSchema.nullable(),
 });
 export const CodingHistorySchema = z.array(CodingExecutionSchema).max(10);
+
+const grants = z.array(InternalActionSchema).max(InternalActionSchema.options.length)
+  .refine((types) => new Set(types).size === types.length);
+export const CreateAgentSchema = z.strictObject({ name: ticketText(100).min(1), allowedActions: grants });
+export const UpdateAgentSchema = CreateAgentSchema.partial().refine((input) => Object.keys(input).length > 0);
+export const IssueKeySchema = z.strictObject({});

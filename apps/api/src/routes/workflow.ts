@@ -1,3 +1,6 @@
+import { registerAgentRoutes } from "./agents.ts";
+import { limitPeer, perMinute } from "../middleware/limits.ts";
+import type { RequestHandler } from "express";
 import { registerCodingRoutes } from "./coding.ts";
 import { Router } from "express";
 import { DefaultLedgerService, LedgerConflict } from "@jekro/ledger";
@@ -14,7 +17,7 @@ import { findDemoAgent } from "../demo-agent.ts";
 import { ticketColumns, writeTicket } from "../ticket-write.ts";
 import type { Principal } from "../auth.ts";
 import { ApiError } from "../middleware/errors.ts";
-import { jsonBody } from "../middleware/json.ts";
+import { credentialPattern, jsonBody } from "../middleware/json.ts";
 
 export interface WorkflowConfig {
   pool: Pool;
@@ -79,13 +82,22 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
   const routes = Router();
   const project = Router();
   registerCodingRoutes(project, pool);
-  routes.use("/projects/:projectId", async (request, response, next) => {
+  registerAgentRoutes(project, pool);
+  const agentRequests = perMinute(300);
+  const proposals = perMinute(60);
+  const limitProposals: RequestHandler = (_request, response, next) => {
+    const { principal } = response.locals.workflow;
+    proposals(principal.id, response);
+    next();
+  };
+  routes.use("/projects/:projectId", limitPeer(1200), async (request, response, next) => {
     response.set("Cache-Control", "no-store");
     const principal = await authenticate(request, pool, jwtSecret, demoEnabled);
     const projectId = resourceId(request.params.projectId);
     let mayApprove = false;
     let mayUpdateTickets = false;
     if (principal.kind === "agent") {
+      agentRequests(principal.id, response);
       if (principal.projectId !== projectId || !supportedActions.some((action) => principal.allowedActions.includes(action))) throw scopeDenied();
     } else {
       if (principal.demoProjectId && principal.demoProjectId !== projectId) throw scopeDenied();
@@ -201,7 +213,7 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     response.json({ ...workflow, agent: agent ?? null });
   });
 
-  project.post("/tickets/:ticketId/run-demo-agent", ...jsonBody, async (request, response) => {
+  project.post("/tickets/:ticketId/run-demo-agent", limitProposals, ...jsonBody, async (request, response) => {
     if (!demoEnabled) throw new ApiError(404, "Not found");
     const { projectId, principal, mayApprove } = response.locals.workflow;
     if (principal.kind !== "person" || principal.demoProjectId !== projectId || !mayApprove) throw scopeDenied();
@@ -248,12 +260,12 @@ export function workflowRoutes({ pool, jwtSecret, demoEnabled }: WorkflowConfig)
     response.location(`/projects/${projectId}/actions/${action.id}`).json(action);
   });
 
-  project.post("/actions", ...jsonBody, async (request, response) => {
+  project.post("/actions", limitProposals, ...jsonBody, async (request, response) => {
     const { projectId, principal } = response.locals.workflow;
     if (principal.kind !== "agent") throw scopeDenied();
 
     const key = request.get("idempotency-key");
-    if (!key || !/^[!-~]{1,128}$/.test(key)) throw new ApiError(400, "Invalid Idempotency-Key");
+    if (!key || credentialPattern.test(key) || !/^[!-~]{1,128}$/.test(key)) throw new ApiError(400, "Invalid Idempotency-Key");
     const proposal = ProposeInternalActionSchema.safeParse(request.body);
     if (!proposal.success) throw new ApiError(400, "Invalid proposal data");
     const { ticketId, baseVersion, actionType, payload } = proposal.data;
