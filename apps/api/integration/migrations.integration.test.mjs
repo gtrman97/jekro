@@ -123,10 +123,20 @@ test("upgrades an earlier SQL schema, preserves rows, and skips applied migratio
     await assert.rejects(pool.query("UPDATE tickets SET priority = 'invalid' WHERE id = $1", [ticket.id]),
       { code: "23514" });
 
-    for (const file of files.slice(11)) {
+    for (const file of files.slice(11, 13)) {
       await copyFile(new URL(file, sourceMigrations), join(migrations, file));
     }
     migrate();
+    const legacy = await pool.query(`
+      INSERT INTO agent_keys(project_id, agent_id, key_hash)
+      SELECT project_id, id, repeat('a',64) FROM agents RETURNING agent_id, key_hash`);
+    for (const file of files.slice(13)) {
+      await copyFile(new URL(file, sourceMigrations), join(migrations, file));
+    }
+    migrate();
+    const { rows: [key] } = await pool.query("SELECT id, agent_id, key_hash, prefix FROM agent_keys");
+    assert.ok(key.id);
+    assert.deepEqual(key, { ...legacy.rows[0], id: key.id, prefix: null });
     const preserved = await pool.query(
       "SELECT id, priority, version, description, acceptance_criteria FROM tickets WHERE id = $1", [ticket.id],
     );

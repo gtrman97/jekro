@@ -1,3 +1,4 @@
+import { internalActions } from "@jekro/shared";
 import type { TicketAgentWorkflow } from "@jekro/shared";
 
 type Proposal = TicketAgentWorkflow["proposals"][number];
@@ -16,7 +17,7 @@ export function proposalState(proposal: Proposal, ticketVersion: number, staleRe
   switch (proposal.status) {
     case "proposed":
       if (proposal.expired) return "Expired";
-      if ((proposal.actionType !== "add_comment" && proposal.baseVersion !== ticketVersion) || staleResponse) return "Stale";
+      if ((internalActions[proposal.actionType]?.staleness !== "none" && proposal.baseVersion !== ticketVersion) || staleResponse) return "Stale";
       return "Awaiting approval";
     case "approved":
       if (proposal.jobStatus === "pending") return "Queued";

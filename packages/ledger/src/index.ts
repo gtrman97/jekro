@@ -23,3 +23,4 @@ export { DefaultLedgerService, LedgerConflict, LedgerNotFound } from "./service.
 export { claimNextJob } from "./claim-job.js";
 export { deadLetterExhaustedJobs } from "./dead-letter-jobs.js";
 export { retryJob } from "./retry-job.js";
+export { withTransaction } from "./transaction.js";

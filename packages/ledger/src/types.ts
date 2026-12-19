@@ -50,6 +50,8 @@ export type ApprovalContext = {
   | { actorType: "policy"; actorId: string; policyVersion: string }
 );
 
+export type ApprovalPolicy = Pick<Extract<ApprovalContext, { actorType: "policy" }>, "actorId" | "policyVersion">;
+
 export interface ApprovalAuthorizer {
   authorizeApproval(
     client: PoolClient,
@@ -81,6 +83,8 @@ export interface ActionDefinition {
   effectClass: "reversible" | "compensatable" | "irreversible";
   /** Check payload shape and values without side effects or database access. */
   validatePayload(payload: JsonValue): boolean;
+  /** Recheck any payload-specific permissions under lock before mutation. */
+  authorizeEffect?(client: PoolClient, action: ProposedChange & { projectId: string }): Promise<boolean>;
   /** Apply the PostgreSQL effect and return its result using only the supplied transaction. */
   execute(client: PoolClient, action: ProposedChange & { id: string; projectId: string }): Promise<InternalActionResult>;
 }
@@ -89,8 +93,10 @@ export type TransactionAuthorization = (client: PoolClient) => Promise<void>;
 export type AuthorizeProposal = TransactionAuthorization;
 
 export interface LedgerService {
-  proposeAction(input: ProposalInput, authorize?: AuthorizeProposal): Promise<LedgerProposal>;
+  proposeAction(input: ProposalInput, authorize?: AuthorizeProposal, policy?: ApprovalPolicy): Promise<LedgerProposal>;
   approveAction(actionId: string, context: ApprovalContext, authorizeSession?: TransactionAuthorization): Promise<LedgerAction>;
+  rejectAction(actionId: string, context: Extract<ApprovalContext, { actorType: "person" }>,
+    authorizeSession?: TransactionAuthorization): Promise<LedgerAction>;
   executeAction(projectId: string, jobId: string, leaseToken: string): Promise<LedgerAction>;
 }
 

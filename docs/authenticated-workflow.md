@@ -28,11 +28,23 @@ are limited to their granted action types.
 | `POST /actions/:actionId/approve` | Admin or Manager only. Send `{"payloadHash":"…"}` using the reviewed action's hash. Returns the approved action. A repeated approval returns 409 and creates no additional job. |
 | `GET /tickets/:ticketId/history?after=<cursor>` | Returns up to 100 events in ascending event ID order with actor, transition, details and successful execution result. Omit `after` for the first page and use `nextCursor` for the following page when present. |
 
-The same proposal endpoint supports the following actions. Every registered
-action requires a human approval in the current implementation.
+The same proposal endpoint supports six Class A actions. In projects created
+through the API, policy `m1-low-risk` version 1 approves status, priority,
+assignment and comment. Migration 0015 preserves manual review in existing
+and seeded demo projects. Closing and child creation always need a person.
+Policy decisions run inside the proposal transaction. Each decision checks
+the grant and reviewed hash before writing the event and any job.
+
+Reviewers can page through current proposals at
+`GET /actions?state=proposed&after=<last ID>` (omit after initially).
+`POST /actions/:actionId/reject` takes the same hash as approval. A rejection
+records the reviewer and never enqueues work.
 
 | Action | Payload | Review and execution |
 | --- | --- | --- |
+| `assign_ticket` | `{"assignee":{"kind":"user","id":"…"}}` | Use a project member or an active project agent with a supported grant (`kind: agent`). Strict version and locked assignee checks. |
+| `close_ticket` | `{"reason":"Suspected duplicate"}` | Strict change to Done with a reason. Status proposals cannot set Done. |
+| `create_subticket` | `{"title":"Verify reproduction"}` | Creates one Open child under the target. Later parent edits do not invalidate it. |
 | `set_status` | `{"status":"in_progress"}` | Preview shows old and new status. Approval and execution check the ticket version. |
 | `set_priority` | `{"priority":"high"}` | Accepts `low`, `normal`, `high`, and `urgent`. Preview shows old and new priority. Approval and execution check the ticket version. |
 | `add_comment` | `{"body":"Confirm customer impact."}` | Preview shows the exact nonblank comment, up to 2,000 UTF-16 code units. Proposing requires the current ticket version. Once proposed, the comment can be approved and appended across later ticket changes. The effect leaves the version intact. |
@@ -121,9 +133,9 @@ the original action ID. The ticket version stays at 2.
 
 This terminal workflow provisions human subjects, memberships and agent keys
 directly in the local database. The [browser demo](browser-demo.md) provisions
-separate reviewer sessions without operator credentials. General registration,
-login and agent administration remain
-future API work. Use at least 32 random bytes of secret material for HS256,
+separate reviewer sessions without operator credentials. Operator provisioning remains available even when registration and
+login are disabled.
+Use at least 32 random bytes of secret material for HS256,
 and keep the signing secret server-side. Agent credentials are 32 random
 bytes in unpadded base64url with a `jekro_` prefix. Store the SHA-256 digest of
 the full credential. Set `agent_keys.revoked_at` to revoke future API calls,
@@ -179,3 +191,89 @@ an authorized read, bind review to that snapshot and recheck the version
 before dispatch. Pass text as untrusted JSON data to the SDK. Keep repository
 selection, credentials, tools, sandbox limits and approval policy under
 independent server control. Ticket content cannot grant capabilities.
+
+## Admin agent management
+
+Use a non-demo Admin JWT and the project prefix above. All writes recheck
+membership inside the transaction. Agent and key lists return at most 100
+items ordered by ID. Pass the last ID as `?after=` for the next page.
+
+- `POST /agents` takes `{"name":"Triage","allowedActions":["add_comment"]}`.
+  `PATCH /agents/:agentId` replaces the supplied name or grants. An empty
+  grant list denies all agent access. `GET /agents` includes inactive rows.
+- `POST /agents/:agentId/keys` takes `{}`. Save the returned `key` securely
+  at issuance. `GET /agents/:agentId/keys` exposes only ID, prefix and
+  revocation time. Migration 0014 gives legacy digests an ID and null prefix.
+  Rotate by issuing a replacement and revoking the old ID.
+- `DELETE /agents/:agentId/keys/:keyId` blocks future use of that credential.
+  To stop queued jobs, remove the grant or use `DELETE /agents/:agentId`
+  to permanently deactivate the principal and revoke every key. History stays.
+
+The API uses fixed per-minute windows per process, with 1,200 project
+requests per socket peer, 300 requests and 60 proposals per agent, 60 demo
+proposals per person and 10 key issues per project. A 429 includes
+Retry-After. Apply per-client limits at the trusted ingress too. Shared
+proxies share the peer budget. Never put credentials in URLs or ticket text.
+
+## Local accounts and project roles
+
+The development launcher enables local accounts. To enable them when starting
+the API directly set `JEKRO_ACCOUNTS_ENABLED=true`. The default outside the
+launcher is disabled. Enabling this flag opens registration. Use an isolated
+development instance. Disabling issuance does not invalidate signed tokens
+before their expiry. Sign out clears the current tab. No refresh or password
+recovery flow is provided.
+
+- `POST /auth/register` and `POST /auth/login` accept `username` (3–40 ASCII
+  letters, digits, underscores or hyphens, stored lowercase) and `password`
+  (12–256 characters). Passwords use Node scrypt with a random 16-byte salt,
+  N=32768, r=8 and p=3. Both return a one-hour JWT, expiry and user identity.
+  They share a 20-attempt per-peer, per-process minute limit.
+  `GET /auth/me` restores the authenticated user's ID and name.
+- `POST /projects` accepts `{"name":"Platform"}`. The human creator becomes
+  Admin in the same transaction. The server enables the fixed M1 policy
+  on these projects. `GET /projects` lists the caller's memberships.
+  Existing operator-issued human JWTs remain supported.
+- `GET /projects/:projectId/members` returns the project's user IDs, roles
+  and local usernames. Both lists use the last ID as `?after=` after 100 rows.
+  There is no global directory. Admins and Managers can POST a registered
+  user's `userId` and `role` to that collection. PATCH a member's ID with
+  `role` or DELETE the membership. Only an Admin can grant or change Admin.
+  Self-changes and removal with assigned tickets are blocked.
+- Admins, Managers and Developers can include `assignee` at ticket creation
+  using the same shape as assignment proposals. Demo sessions cannot grant
+  memberships, create projects, issue credentials or create assigned tickets.
+  The agent-only `GET /projects/:projectId/agent` reports its ID and grants.
+
+## Repeatable triage
+
+Run `npm ci` and `npm run dev` with Node 24 and Docker Compose. In the
+local browser choose **Sign in → Create account**. Use a new disposable
+username and password. After registration close the Projects dialog.
+In a second Bash shell run the following from the repository root.
+
+```bash
+read -r -p 'Local username: ' username
+read -r -s -p 'Local password: ' password
+printf '%s' "$password" | node scripts/triage-demo.mjs "$username"
+unset password
+```
+
+The helper logs in against the loopback API, creates a fresh project,
+provisions a three-grant agent and assigns the Safari ticket. It passes
+only the scoped key and assignment to the HTTP runner and revokes that key
+in a finally block. Inspect credentials if the helper is interrupted.
+Use the printed project name at sign-in. In **Approvals**, check the
+reason and Open → Done change. Approve it, open the ticket, and verify
+High priority, Done, version 3 and 12 history events. Run the script again
+to test rejection on a fresh ticket. Expect Open, High, version 2 and no
+closing job. Keep the worker running.
+
+For a previously assigned ticket set `JEKRO_AGENT_KEY` securely and run
+`node apps/worker/src/triage-cli.ts PROJECT_ID TICKET_ID ORIGINAL_VERSION`.
+The default API is http://127.0.0.1:3000. Set `JEKRO_API_URL` for another
+trusted HTTPS or local endpoint. Repeat the same arguments after interruption.
+The runner reuses the per-action keys, waits for comment and priority success
+and proposes closing against exactly the next version. A later edit requires
+fresh review. The script uses fixed example text and performs no real
+duplicate detection.

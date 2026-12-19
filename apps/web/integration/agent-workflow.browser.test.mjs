@@ -329,3 +329,94 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   assert.equal(await previous.locator("pre").textContent(), diff);
   assert.equal(await previous.locator("details").textContent(), snapshot);
 });
+
+test("review inbox rejects the exact proposal without changing the ticket", async (t) => {
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const title = "Add a retry budget to webhook delivery";
+  await page.goto(process.env.JEKRO_BROWSER_URL ?? "http://127.0.0.1:5173");
+  await page.getByRole("button", { name: "Try Demo" }).click();
+  await page.getByRole("link", { name: title }).click();
+  const proposed = page.waitForResponse((r) => r.url().endsWith("/run-demo-agent"));
+  await page.getByRole("button", { name: "Run Agent" }).click();
+  await page.getByText("Awaiting approval", { exact: true }).waitFor();
+  await page.getByRole("link", { name: "Approvals" }).click();
+  const proposal = await (await proposed).json();
+  const review = page.getByRole("article").filter({ hasText: title });
+  await review.waitFor();
+  assert.deepEqual(await review.locator("dd").allTextContents(), ["Open", "In Progress"]);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+  const rejected = page.waitForResponse((r) => r.url().endsWith("/" + proposal.id + "/reject"));
+  await review.getByRole("button", { name: "Reject proposal" }).click();
+  const result = await rejected;
+  assert.equal(result.status(), 200);
+  assert.deepEqual(result.request().postDataJSON(), { payloadHash: proposal.payloadHash });
+  await page.getByText("Proposal rejected.", { exact: true }).waitFor();
+  await review.waitFor({ state: "detached" });
+  await page.getByRole("navigation").getByRole("link", { name: "Tickets" }).click();
+  await page.getByRole("link", { name: title }).click();
+  await page.reload();
+  await page.getByText("Rejected", { exact: true }).waitFor();
+  await page.getByText("Proposal rejected", { exact: true }).waitFor();
+  assert.deepEqual(await page.locator(".ticket-detail dd").allTextContents(), ["Open", "Normal", "1"]);
+  assert.equal(await page.getByRole("button", { name: "Approve proposal" }).count(), 0);
+});
+
+test("Scenario A from sign-in through policy execution and a human close", async (t) => {
+  const { randomBytes, randomUUID } = await import("node:crypto");
+  const { prepareTriage } = await import("../../../scripts/triage-demo.mjs");
+  const browser = await launchBrowser();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15_000);
+  const base = process.env.JEKRO_BROWSER_URL ?? "http://127.0.0.1:5173";
+  const username = randomUUID();
+  const password = randomBytes(20).toString("hex");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const dialog = page.getByRole("dialog");
+  const fill = async () => {
+    await dialog.getByLabel("Username").fill(username);
+    await dialog.getByLabel("Password").fill(password);
+  };
+  await page.goto(base);
+  await button("Sign in").click();
+  await button("Create account").click();
+  await fill();
+  await button("Create account").click();
+  await dialog.getByLabel("New project name").fill("Safari triage");
+  const project = page.waitForResponse((r) => r.url().endsWith("/api/projects") && r.request().method() === "POST");
+  await button("Create project").click();
+  const { id } = await (await project).json();
+  await button("Sign out").click();
+  if (workerDatabase) {
+    const worker = spawn(process.execPath, ["src/index.ts"], {
+      cwd: new URL("../../worker/", import.meta.url),
+      env: { ...process.env, DATABASE_URL: workerDatabase }, stdio: "inherit",
+    });
+    const exit = once(worker, "exit");
+    t.after(async () => {
+      if (worker.exitCode === null) worker.kill("SIGTERM");
+      await exit;
+    });
+  }
+  await prepareTriage(base + "/api", username, password, id);
+  await button("Sign in").click();
+  await fill();
+  await dialog.getByRole("button", { name: "Sign in", exact: true }).click();
+  await button("Safari triage").click();
+  await page.getByRole("link", { name: "Approvals" }).click();
+  const card = page.getByRole("article").filter({ hasText: "Login button unresponsive on Safari" });
+  await card.getByText(/Suspected duplicate/).waitFor();
+  assert.deepEqual(await card.locator("dd").allTextContents(), ["Open", "Done"]);
+  await card.getByRole("button", { name: "Approve proposal" }).click();
+  await page.getByText("Approved and queued for execution.").waitFor();
+  await page.getByRole("navigation").getByRole("link", { name: "Tickets" }).click();
+  await page.getByRole("link", { name: /Login button unresponsive/ }).click();
+  await page.getByText("Worker closed the ticket", { exact: true }).waitFor();
+  await page.reload();
+  await page.getByText("Worker closed the ticket", { exact: true }).waitFor();
+  assert.deepEqual(await page.locator(".ticket-detail dd").allTextContents(), ["Done", "High", "3"]);
+  assert.equal(await page.getByText("Policy approved the change and queued execution", { exact: true }).count(), 2);
+  assert.equal(await page.locator(".workflow-history li").count(), 12);
+});

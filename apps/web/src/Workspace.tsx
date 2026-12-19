@@ -1,3 +1,4 @@
+import { PendingReviews } from "./PendingReviews.tsx";
 import { CodingPanel } from "./CodingPanel.tsx";
 import type { InternalAction } from "@jekro/shared";
 import { useEffect, useRef, useState } from "react";
@@ -16,7 +17,7 @@ import SmartToyOutlined from "@mui/icons-material/SmartToyOutlined";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, NavLink, Navigate, Route, Routes, useParams } from "react-router";
 import type { DemoSession, ProjectOverview, TicketStatus } from "@jekro/shared";
-import { ApiError, approveProposal, errorMessage, readAgentWorkflow, readProject, runDemoAgent } from "./api.ts";
+import { ApiError, decideProposal, errorMessage, readAgentWorkflow, readProject, runDemoAgent } from "./api.ts";
 import { inFlight, workflowPollingInterval } from "./agent-workflow-data.ts";
 import { TicketActionHistory, TicketAgentWorkflow } from "./TicketAgentWorkflow.tsx";
 import { AppearanceToggle } from "./AppearanceToggle.tsx";
@@ -51,10 +52,11 @@ export function Workspace({ session, onExpired, onReset, resetPending, resetErro
         <NavLink to="/workspace" end><DashboardOutlined fontSize="small" /> Overview</NavLink>
         <NavLink to="/workspace/board"><ViewKanbanOutlined fontSize="small" /> Board</NavLink>
         <NavLink to="/workspace/tickets"><ListAltOutlined fontSize="small" /> Tickets</NavLink>
+        {project.data?.mayApprove && <NavLink to="/workspace/approvals"><FactCheckOutlined fontSize="small" /> Approvals</NavLink>}
       </nav>
       <div className="sidebar-profile">
-        <span className="avatar" aria-hidden="true">DR</span>
-        <div><strong>Demo reviewer</strong><small>Project manager</small></div>
+        <span className="avatar" aria-hidden="true">{session.username?.slice(0, 2).toUpperCase() ?? "DR"}</span>
+        <div><strong>{session.username ?? "Demo reviewer"}</strong><small>{session.username ? "Signed in" : "Project manager"}</small></div>
       </div>
     </aside>
 
@@ -66,9 +68,10 @@ export function Workspace({ session, onExpired, onReset, resetPending, resetErro
         </div>
         <div className="topbar-actions">
           <AppearanceToggle />
+          {session.username ? <Button size="small" onClick={onReset}>Sign out</Button> :
           <Button size="small" startIcon={<RefreshRounded />} onClick={() => setConfirmReset(true)} disabled={resetPending}>
             {resetPending ? "Resetting…" : "Reset demo"}
-          </Button>
+          </Button>}
         </div>
       </header>
       <main id="workspace-main" className="workspace-main" tabIndex={-1}>
@@ -78,7 +81,10 @@ export function Workspace({ session, onExpired, onReset, resetPending, resetErro
         {project.isPending && <Loading label="Loading project" />}
         {project.isError && <Failure error={project.error} retry={() => void project.refetch()} />}
         {project.data && <Routes>
-          <Route path="/workspace" element={<Dashboard project={project.data} />} />
+          <Route path="/workspace" element={<Dashboard project={project.data} demo={!session.username} />} />
+          {project.data.mayApprove && <Route path="/workspace/approvals" element={
+            <PendingReviews key={session.projectId} session={session} onExpired={onExpired} disabled={resetPending || project.isError} />
+          } />}
           <Route path="/workspace/board" element={<Board key={session.projectId} project={project.data}
             session={session} onExpired={onExpired} disabled={resetPending || project.isError} />} />
           <Route path="/workspace/tickets" element={<TicketList project={project.data} standalone />} />
@@ -122,10 +128,10 @@ function Failure({ error, retry }: { error: Error; retry: () => void }) {
   </Alert>;
 }
 
-function Dashboard({ project }: { project: ProjectOverview }) {
+function Dashboard({ project, demo }: { project: ProjectOverview; demo: boolean }) {
   return <>
     <header className="project-hero">
-      <div className="hero-kicker"><FolderOpenOutlined fontSize="small" /> Demo project</div>
+      <div className="hero-kicker"><FolderOpenOutlined fontSize="small" /> {demo ? "Demo project" : "Project"}</div>
       <h1>{project.name}</h1>
       <p>Track engineering tickets and see where agent work needs review.</p>
     </header>
@@ -212,7 +218,7 @@ function TicketDetailRoute(props: TicketDetailProps) {
   return <TicketDetail key={`${props.session.projectId}/${ticketId}`} {...props} ticketId={ticketId} />;
 }
 
-type WorkflowCommand = { version: number; actionType: InternalAction } | { id: string; payloadHash: string };
+type WorkflowCommand = { version: number; actionType: InternalAction } | { id: string; payloadHash: string; decision: "approve" | "reject" };
 
 function TicketDetail({ session, onExpired, mayApprove, mayUpdateTickets, disabled, ticketId }: TicketDetailProps & { ticketId: string }) {
   const client = useQueryClient();
@@ -231,7 +237,7 @@ function TicketDetail({ session, onExpired, mayApprove, mayUpdateTickets, disabl
   const command = useMutation({
     mutationFn: (request: WorkflowCommand) => "version" in request
       ? runDemoAgent(session, ticketId, request.version, request.actionType)
-      : approveProposal(session, request.id, request.payloadHash),
+      : decideProposal(session, request.id, request.payloadHash, request.decision),
     async onSettled() {
       try {
         await client.invalidateQueries({ queryKey: workspaceKey });
@@ -264,6 +270,8 @@ function TicketDetail({ session, onExpired, mayApprove, mayUpdateTickets, disabl
           <div><dt>Priority</dt><dd>{data.ticket.priority.charAt(0).toUpperCase() + data.ticket.priority.slice(1)}</dd></div>
           <div><dt>Version</dt><dd>{data.ticket.version}</dd></div>
         </dl>
+        {data.ticket.assignee && <p>Assigned to {data.ticket.assignee.kind} · {data.ticket.assignee.id}</p>}
+        {data.ticket.parentId && <Button component={Link} to={`/workspace/tickets/${data.ticket.parentId}`}>View parent ticket</Button>}
         <h2>Description</h2><p>{data.ticket.description || "No description yet."}</p>
         <h2>Acceptance criteria</h2><p>{data.ticket.acceptanceCriteria || "No criteria yet."}</p>
         {mayUpdateTickets && <TicketEditor ticket={data.ticket} session={session} onExpired={onExpired}
@@ -271,8 +279,9 @@ function TicketDetail({ session, onExpired, mayApprove, mayUpdateTickets, disabl
       </section>
       <TicketAgentWorkflow workflow={data} mayApprove={mayApprove} disabled={disabled || workflow.isError}
         busy={command.isPending} running={command.isPending && !approval}
-        approving={command.isPending ? approval?.id : undefined} staleId={staleId}
-        run={(actionType) => submit({ version: data.ticket.version, actionType })} approve={({ id, payloadHash }) => submit({ id, payloadHash })}
+        approving={command.isPending && approval?.decision === "approve" ? approval.id : undefined} staleId={staleId}
+        run={(actionType) => submit({ version: data.ticket.version, actionType })}
+        decide={({ id, payloadHash }, decision) => submit({ id, payloadHash, decision })}
         refresh={() => void client.invalidateQueries({ queryKey: workspaceKey })} />
       <CodingPanel session={session} ticketId={ticketId} version={data.ticket.version} mayRun={mayUpdateTickets}
         disabled={disabled || workflow.isError} onExpired={onExpired} />

@@ -1,6 +1,7 @@
-import type { InternalAction } from "@jekro/shared";
+import { AccountSessionSchema, ProjectSchema, ProjectsSchema } from "@jekro/shared";
+import type { AccountSession, InternalAction } from "@jekro/shared";
 import {
-  CodingExecutionSchema, CodingHistorySchema, TicketDetailSchema, DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema, TicketSummarySchema,
+  PendingReviewsSchema, CodingExecutionSchema, CodingHistorySchema, TicketDetailSchema, DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema, TicketSummarySchema,
 } from "@jekro/shared";
 import type { CreateTicket, DemoSession, EditTicket, UpdateTicketStatus } from "@jekro/shared";
 
@@ -26,14 +27,36 @@ async function json(path: string, options?: RequestInit): Promise<unknown> {
   return response.json();
 }
 
-export async function demoAvailable() {
+export const accountsAvailable = () => available("/auth");
+export const demoAvailable = () => available("/demo");
+
+async function available(path: string) {
   try {
-    await json("/demo");
+    await json(path);
     return true;
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) return false;
     throw error;
   }
+}
+
+export async function signIn(register: boolean, username: string, password: string) {
+  return AccountSessionSchema.parse(await json(register ? "/auth/register" : "/auth/login", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }),
+  }));
+}
+
+export async function createProject(account: AccountSession, name: string) {
+  return ProjectSchema.parse(await json("/projects", {
+    method: "POST", headers: { Authorization: "Bearer " + account.token, "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  }));
+}
+
+export async function readProjects(account: AccountSession, signal: AbortSignal, after?: string) {
+  return ProjectsSchema.parse(await json("/projects" + (after ? "?after=" + encodeURIComponent(after) : ""), {
+    signal, headers: { Authorization: "Bearer " + account.token },
+  }));
 }
 
 export async function openDemo(session?: DemoSession) {
@@ -86,8 +109,15 @@ export function runDemoAgent(session: DemoSession, ticketId: string, expectedVer
   return postWorkflow(session, `tickets/${encodeURIComponent(ticketId)}/run-demo-agent`, { expectedVersion, actionType });
 }
 
-export function approveProposal(session: DemoSession, actionId: string, payloadHash: string) {
-  return postWorkflow(session, `actions/${encodeURIComponent(actionId)}/approve`, { payloadHash });
+export async function readPending(session: DemoSession, signal: AbortSignal, after: string | null) {
+  const cursor = after ? "&after=" + encodeURIComponent(after) : "";
+  return PendingReviewsSchema.parse(await json(`/projects/${session.projectId}/actions?state=proposed${cursor}`, {
+    signal, headers: { Authorization: `Bearer ${session.token}` },
+  }));
+}
+
+export function decideProposal(session: DemoSession, actionId: string, payloadHash: string, decision: "approve" | "reject") {
+  return postWorkflow(session, `actions/${encodeURIComponent(actionId)}/${decision}`, { payloadHash });
 }
 
 export async function saveTicket(session: DemoSession, fields: CreateTicket | EditTicket, id?: string) {

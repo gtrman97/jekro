@@ -1,6 +1,26 @@
 # jekro
 An AI-native issue tracker where people and AI agents work tickets side by side, with a built-in ledger that records, approves, and safely executes every agent action.
 
+## M1 workflow
+
+With Node 24, npm and Docker Compose v2, run `npm ci && npm run dev`
+and open http://127.0.0.1:5173. Use an isolated development database.
+**Try Demo** opens a temporary seeded project with manual approvals.
+For the full [scripted triage walkthrough](docs/authenticated-workflow.md#repeatable-triage),
+create a local account, run the helper and inspect the proposed closure in
+**Approvals**. See the [M1 readiness report](docs/verification/m1-readiness.md)
+for verification evidence and remaining gaps.
+
+```mermaid
+flowchart LR
+  Browser -->|JWT| API
+  Triage[Scripted triage] -->|Scoped key| API
+  API --> Ledger
+  Ledger --> DB[(PostgreSQL)]
+  Worker --> Ledger
+  Worker -->|Fenced Class A jobs| DB
+```
+
 ## Browser demo
 
 [Start the browser demo](docs/browser-demo.md) to explore a private engineering
@@ -86,7 +106,9 @@ and policy callers use `approveAction` with the hash they reviewed. The audit
 event records the person ID or the policy rule ID and version. Action
 handlers execute PostgreSQL effects on the transaction client supplied by
 the ledger and return the result of those writes. The authenticated Express
-action routes cover the `set_status` workflow. Agent management is pending.
+action routes support all six M1 actions. See [agent management](docs/authenticated-workflow.md#admin-agent-management)
+for grants, key issuance, rotation and deactivation. Rejection records a
+human decision without queuing work.
 
 Migration 0005 leaves the staleness rule unknown for historical rows. Their
 history is preserved, and outstanding work with an unknown rule requires a
@@ -98,9 +120,10 @@ bypass the new checks.
 
 After applying all migrations, run `npm run typecheck` to build the workspace
 dependencies and `npm start -w @jekro/worker` with `DATABASE_URL` set. The
-worker processes approved internal jobs. It registers `set_status` with
-strict staleness and records the status and new ticket version from the
-project-scoped update. The registered handler accepts `open`, `in_progress`, and `in_review`.
+worker processes approved internal jobs. Strict actions are `set_status`,
+`set_priority`, `assign_ticket` and `close_ticket`. Only the last of these can
+set Done. Appending a comment or creating a subticket tolerates later parent
+edits. See the [policy and payload table](docs/authenticated-workflow.md#http-contract).
 Migration 0006
 gives existing agents an empty list of allowed action types. An agent needs
 an explicit grant for `set_status`. Apply the migration before starting the
