@@ -147,6 +147,7 @@ jobs:
       - name: Install Chromium and test dependencies
         run: |
           npm ci
+          npm run build -w @jekro/shared
           npm exec -w @jekro/web -- playwright-core install --with-deps chromium
       - name: Build and exercise production services
         env:
