@@ -278,3 +278,6 @@ export const ProjectSchema = z.object({ id: ResourceIdSchema, name: z.string() }
 export const ProjectsSchema = z.array(ProjectSchema);
 export const RoleChangeSchema = z.strictObject({ role: z.enum(["admin", "manager", "developer", "submitter"]) });
 export const MemberSchema = RoleChangeSchema.extend({ userId: ResourceIdSchema });
+
+export const AgentIdentitySchema = z.object({ id: ResourceIdSchema, allowedActions: z.array(z.string()) });
+export const ActionReceiptSchema = z.object({ id: ResourceIdSchema, status: actionStatus });

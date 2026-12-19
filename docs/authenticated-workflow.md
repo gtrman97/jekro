@@ -244,3 +244,36 @@ recovery flow is provided.
   using the same shape as assignment proposals. Demo sessions cannot grant
   memberships, create projects, issue credentials or create assigned tickets.
   The agent-only `GET /projects/:projectId/agent` reports its ID and grants.
+
+## Repeatable triage
+
+Run `npm ci` and `npm run dev` with Node 24 and Docker Compose. In the
+local browser choose **Sign in → Create account**. Use a new disposable
+username and password. After registration close the Projects dialog.
+In a second Bash shell run the following from the repository root.
+
+```bash
+read -r -p 'Local username: ' username
+read -r -s -p 'Local password: ' password
+printf '%s' "$password" | node scripts/triage-demo.mjs "$username"
+unset password
+```
+
+The helper logs in against the loopback API, creates a fresh project,
+provisions a three-grant agent and assigns the Safari ticket. It passes
+only the scoped key and assignment to the HTTP runner and revokes that key
+in a finally block. Inspect credentials if the helper is interrupted.
+Use the printed project name at sign-in. In **Approvals**, check the
+reason and Open → Done change. Approve it, open the ticket, and verify
+High priority, Done, version 3 and 12 history events. Run the script again
+to test rejection on a fresh ticket. Expect Open, High, version 2 and no
+closing job. Keep the worker running.
+
+For a previously assigned ticket set `JEKRO_AGENT_KEY` securely and run
+`node apps/worker/src/triage-cli.ts PROJECT_ID TICKET_ID ORIGINAL_VERSION`.
+The default API is http://127.0.0.1:3000. Set `JEKRO_API_URL` for another
+trusted HTTPS or local endpoint. Repeat the same arguments after interruption.
+The runner reuses the per-action keys, waits for comment and priority success
+and proposes closing against exactly the next version. A later edit requires
+fresh review. The script uses fixed example text and performs no real
+duplicate detection.

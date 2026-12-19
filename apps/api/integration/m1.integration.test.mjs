@@ -324,3 +324,109 @@ test("local accounts, session restoration and live membership authorization", as
   for (let i = 0; i < 15; i++) await request(400, null, "POST", "/auth/login", {});
   await request(429, null, "POST", "/auth/login", {});
 });
+
+test("Scenario A: a registered Admin, assigned HTTP agent, two policies and human close", async (t) => {
+  const { runTriage, triageGrants } = await import("../../worker/src/triage.ts");
+  const { request, pool, origin, work } = await setup(t);
+  const { token, user } = await register(request);
+  const { id: projectId } = await request(201, token, "POST", "/projects", { name: "Platform" });
+  const path = "/projects/" + projectId;
+  const { id, key } = await agentFor(request, path, token, triageGrants);
+  const ticket = await request(201, token, "POST", path + "/tickets", {
+    title: "Login button unresponsive on Safari", assignee: { kind: "agent", id },
+  });
+  const ticketUrl = path + "/tickets/" + ticket.id;
+  const input = { projectId, ticketId: ticket.id, baseVersion: ticket.version };
+  const other = await agentFor(request, path, token, triageGrants);
+  await assert.rejects(runTriage(input, { api: origin, key: other.key }), /not assigned/);
+  const run = () => runTriage(input, { api: origin, key });
+  // Use the real claim and execution path while the HTTP runner polls.
+  let active = true;
+  const poll = async () => {
+    while (active) {
+      if (!await work()) await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+  };
+  const worker = poll();
+  let actions;
+  try { actions = await run(); } finally { active = false; await worker; }
+  const pending = await request(200, token, "GET", path + "/actions?state=proposed");
+  assert.equal(pending.proposals.length, 1);
+  const [close] = pending.proposals;
+  assert.equal(close.id, actions.closure);
+  assert.equal(close.baseVersion, 2);
+  assert.deepEqual(close.preview.status, { from: "open", to: "done" });
+  assert.equal((await request(200, token, "GET", ticketUrl)).priority, "high");
+  const review = path + "/actions/" + close.id + "/approve";
+  await request(403, key, "POST", review, { payloadHash: close.payloadHash });
+  await request(409, token, "POST", review, { payloadHash: "0".repeat(64) });
+  await request(200, token, "POST", review, { payloadHash: close.payloadHash });
+  assert.equal(await work(), true);
+  assert.deepEqual(await run(), actions);
+  assert.equal(await work(), false);
+  const updated = await request(200, token, "GET", ticketUrl);
+  assert.equal(updated.status, "done");
+  assert.equal(updated.version, 3);
+  const { events } = await request(200, token, "GET", ticketUrl + "/history");
+  assert.equal(events.length, 12);
+  assert.deepEqual(events.filter((e) => e.eventType === "action_approved").map((e) => e.actorId),
+    ["m1-low-risk", "m1-low-risk", user.id]);
+  assert.equal((await pool.query("SELECT FROM ticket_comments WHERE ticket_id=$1", [ticket.id])).rowCount, 1);
+  assert.equal((await pool.query("SELECT FROM jobs WHERE status='completed' AND attempts=1")).rowCount, 3);
+});
+
+test("project endpoint matrix denies missing, foreign human and foreign agent credentials", async (t) => {
+  const { request, fixture, pool } = await setup(t);
+  const local = await fixture();
+  const other = await fixture();
+  const { path, admin } = local;
+  const foreign = await agentFor(request, other.path, other.admin);
+  const agent = await agentFor(request, path, admin);
+  const { id } = await request(201, admin, "POST", path + "/tickets", { title: "Private" });
+  const ticket = "/tickets/" + id;
+  const body = { ticketId: id, baseVersion: 1, actionType: "close_ticket", payload: { reason: "Duplicate" } };
+  const { id: actionId, payloadHash } = await request(200, agent.key, "POST", path + "/actions", body, "matrix");
+  const action = "/actions/" + actionId;
+  const target = "/agents/" + agent.id;
+  const [key] = await request(200, admin, "GET", path + target + "/keys");
+  const [member] = await request(200, admin, "GET", path + "/members");
+  const person = "/members/" + member.userId;
+  const routes = [
+    ["GET", ""], ["GET", "/agent"], ["GET", "/members"], ["POST", "/members", member],
+    ["PATCH", person, { role: "developer" }], ["DELETE", person],
+    ["GET", "/agents"], ["POST", "/agents", { name: "Agent", allowedActions: grants }],
+    ["PATCH", target, { name: "Changed" }], ["DELETE", target],
+    ["GET", target + "/keys"], ["POST", target + "/keys", {}], ["DELETE", target + "/keys/" + key.id],
+    ["POST", "/tickets", { title: "Foreign" }], ["GET", ticket],
+    ["PUT", ticket, { title: "Change", priority: "normal", status: "done", expectedVersion: 1,
+      description: "", acceptanceCriteria: "" }],
+    ["PATCH", ticket + "/status", { status: "done", expectedVersion: 1 }],
+    ["GET", ticket + "/history"], ["GET", ticket + "/agent-workflow"],
+    ["POST", ticket + "/run-demo-agent", { expectedVersion: 1 }],
+    ["GET", ticket + "/coding-executions"], ["GET", ticket + "/coding-executions/" + randomUUID()],
+    ["POST", ticket + "/coding-executions", { requestId: randomUUID(), expectedVersion: 1 }],
+    ["GET", "/actions?state=proposed"], ["POST", "/actions", body], ["GET", action],
+    ["POST", action + "/approve", { payloadHash }], ["POST", action + "/reject", { payloadHash }],
+  ];
+  for (const [method, route, input] of routes) {
+    await request(401, null, method, path + route, input, "unauthenticated");
+    for (const credential of [other.admin, foreign.key]) {
+      await request(403, credential, method, path + route, input, "foreign");
+    }
+  }
+  for (const [method, route, input] of routes.filter(([, route]) => route.startsWith(target))) {
+    await request(404, other.admin, method, other.path + route, input);
+  }
+  for (const [method, route, data] of [["GET", "/auth/me"], ["GET", "/projects"], ["POST", "/projects", { name: "New" }]]) {
+    await request(401, null, method, route, data);
+    await request(403, agent.key, method, route, data);
+  }
+  const limited = await agentFor(request, path, admin, ["add_comment"]);
+  await request(403, limited.key, "POST", path + "/actions", body, "missing-grant");
+  await request(400, limited.key, "POST", path + "/actions",
+    { ...body, actionType: "add_comment", payload: { body: "secret " + limited.key } }, "no-key-in-history");
+  await request(404, limited.key, "GET", path + action);
+  assert.deepEqual((await request(200, limited.key, "GET", path + ticket + "/history")).events, []);
+  assert.equal((await pool.query("SELECT FROM jobs")).rowCount, 0);
+  assert.equal((await pool.query("SELECT FROM actions")).rowCount, 1);
+});

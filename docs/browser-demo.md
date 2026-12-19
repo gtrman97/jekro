@@ -21,9 +21,11 @@ For individual starts, first build with `npm run typecheck` and apply
 `node apps/api/scripts/migrate.mjs` with the intended `DATABASE_URL`. Use
 `npm start -w @jekro/api`, `npm start -w @jekro/worker`, and
 `npm run dev -w @jekro/web -- --host 127.0.0.1` in separate terminals.
-Set the JWT secret and demo flag in the API terminal. The worker needs the
+Set the JWT secret, demo flag and account flag in the API terminal. The worker needs the
 database URL. If the API port differs from 3000, set `JEKRO_API_TARGET` in
 the Vite terminal.
+
+See the [assigned triage scenario](authenticated-workflow.md#repeatable-triage) for the account-based flow. The seeded demo retains manual approvals. Review or reject a proposal from its ticket or the Approvals inbox.
 
 ## Engineering tickets
 
