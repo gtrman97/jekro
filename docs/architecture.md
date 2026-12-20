@@ -66,7 +66,7 @@ jekro/
   .github/workflows/
 ```
 
-A workspace manager (pnpm workspaces) ties these together so the API and web app share types.
+A workspace manager (npm workspaces) ties these together so the API and web app share types.
 
 ## 4. Components
 
@@ -247,6 +247,17 @@ Conventions:
 - List endpoints use cursor pagination.
 - `Idempotency-Key` header on `POST /actions`.
 - An OpenAPI document generated from the zod schemas.
+
+### Release candidate implementation
+
+The table above is the design target. Run `npm run openapi` for the implemented
+paths. Project resources use `/projects/{projectId}` throughout. The overview
+includes the latest 100 active tickets. Use PUT for full edits, PATCH for a
+status change and DELETE with a JSON expected version for soft deletion.
+See [proposed ADR-0010](adr/0010-ticket-deletion.md). Project rename and
+deletion remain outside the implemented FR-2 membership slice. Errors use
+`{error, code?}` and some lists are bounded without a continuation token.
+See the [release assessment](verification/m1-readiness.md) for open decisions.
 
 ## 9. Background processing
 

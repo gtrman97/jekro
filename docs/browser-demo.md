@@ -44,6 +44,18 @@ See the [assigned triage scenario](authenticated-workflow.md#repeatable-triage) 
 5. On another Open ticket, follow the agent flow below. To test staleness,
    edit only the description before approval and check that the proposal is stale.
 
+## Assignment and deletion with a local account
+
+1. Use **Sign in** and create a project. Run the [triage helper](authenticated-workflow.md#repeatable-triage)
+   and open its project to have a member and a scoped agent to choose from.
+2. Create a separate ticket, select yourself under **Assignee** and save.
+   Use **Edit ticket** to select Triage Agent. Confirm the detail changes
+   to an agent assignment and version 2. Choose **Unassign** to clear it.
+3. As Admin or Manager, choose **Delete ticket**. Cancel and check that
+   the ticket remains. Repeat and confirm. Reload the list and board to
+   check that the ticket has gone. Use its saved ID to read the
+   [retained history](authenticated-workflow.md#assignment-and-soft-deletion).
+
 ## Governed status change
 
 1. Open **Board**, select a ticket in **Open**, and select **Run Agent**.
@@ -157,7 +169,7 @@ provisions its replacement atomically. Failed resets leave the old session
 usable until its original expiration. There is no arbitrary target project
 argument. Provisioning reclaims up to 50 expired or revoked workspaces at a
 time after the cleanup grace period. A workspace must be at least one minute
-old and have no actions or operator keys. Cleanup skips locked rows and
+old and have no actions, deletion records or operator keys. Cleanup skips locked rows and
 rechecks eligibility before deletion. Jobs always reference actions, so a
 workspace with any execution job retains its entire ledger. Ordinary projects
 are outside the demo registry and never enter this cleanup path.

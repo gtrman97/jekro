@@ -1,5 +1,151 @@
 # M1 readiness for December 31, 2026
 
+## Release candidate assessment, December 20, 2026
+
+**Conditionally ready for human review. Hold release sign-off.** The ten
+M1 functional requirements have local evidence. Outstanding gates include
+green CI, maintainer decisions on isolation and retention, and acceptance
+of the performance and historical regression evidence below. This section
+supersedes prior readiness conclusions. The older reports remain below
+for comparison.
+
+Base `origin/main` was `c85c03dcd17b67a33252be688ad49b6be03c9347`.
+GitHub reported both #35 and #36 merged. Both heads are ancestors of the
+base. The implementation reviewed spans `072315b` through `223eca9` on
+`feat/m1-release-candidate`. At baseline nine requirements were implemented.
+FR-3 lacked deletion and human reassignment. Tracing, lifecycle metrics,
+OpenAPI and measured performance were also missing.
+
+### Functional acceptance
+
+| PRD | Local result | Evidence and scope |
+| --- | --- | --- |
+| FR-1 | Passed | Registration, login, JWT restoration after reload and restart, sign-out and rate limits. |
+| FR-2 | Passed | Project creation, member roles, Admin grants and scoped listings. Project rename and deletion in the architecture sketch are outside this membership check. |
+| FR-3 | Passed | Versioned create, edit, status and priority, assign, reassign, unassign and soft delete. Checked stale requests, concurrent writes, child protection, history retention and blocked jobs. |
+| FR-4 | Passed | Project agent, scoped grants, hashed credentials, one-time issuance, revocation and deactivation. Administration uses HTTP. |
+| FR-5 | Passed | Six validated Class A proposals, previews and scoped reads. |
+| FR-6 | Passed | Policy and human decisions bind the hash, check expiry and reject changed proposals. New projects use fixed low-risk policy v1. Legacy and demo workspaces retain manual review. |
+| FR-7 | Passed for Class A | Atomic effect and result, retry, fencing, dead letters, restart and replay. No external guarantees. |
+| FR-8 | Passed | Scoped per-ticket events, reviewers, policy versions and outcomes. The latest 100 appear on active tickets. Deleted ticket history remains available by ID through the API. |
+| FR-9 | Passed in Chromium | Account and demo workflows, project list, board, detail, editing and pending review with diff and decisions. |
+| FR-10 | Passed | Typed HTTP triage runner verifies the assignment and grants, waits for effects and proposes closure. The duplicate suggestion is scripted. |
+
+### Changes and operational review
+
+- `072315b` implements [the ticket lifecycle](../authenticated-workflow.md#assignment-and-soft-deletion).
+  [Proposed ADR-0010](../adr/0010-ticket-deletion.md) records the reasoning.
+  Deletion consumes one version, preserves the previous assignee on the
+  immutable ticket and releases the live assignment. All undeleted children
+  block it, even Done children. A second DELETE returns 404. The user-facing
+  editor lists up to 100 members and up to 100 overview agents.
+- Human deletion metadata is separate from paged agent events. Proposals
+  disappear from review, remain subject to expiry and cannot be approved.
+  Queued effects fail with `target_missing` when deletion wins. Non-strict
+  actions still tolerate unrelated edits. Demo cleanup retains deletion
+  records, so operators must account for higher retained workspace counts.
+- `855fb59` adds [opt-in telemetry](../production.md#local-telemetry) using
+  the OpenTelemetry API and trace SDK in the ledger. The lockfile adds five
+  packages. The API and worker share persisted trace context without a
+  collector. Service logs record request and execution times, retries,
+  lease recovery and dead letters. Worker samples scan actions and jobs.
+  Validate that cost before enabling them on a large database.
+- `05e00ca` adds a repeatable restart check. `8a51b4c` adds a local OpenAPI
+  3.1 generator covering 42 operations on 32 paths. Shared Zod models supply
+  request and response schemas. Route mapping and additional response shapes
+  are maintained manually. Integration requests check the source models.
+  Runtime rules still enforce refinements and authorization. Generated JSON
+  is a build artifact. The legacy unscoped ticket POST still returns 501 for
+  a valid request. Error envelopes and pagination differ from the design
+  draft as described in [architecture §8](../architecture.md#8-api-surface-m1).
+- `223eca9` adds the [k6 workload and measurements](m1-performance.md).
+  Fifty virtual users completed 150 iterations in 3.91 seconds with 767
+  requests, 196 requests/s and no HTTP failures. Ticket p95 in milliseconds
+  was 187.85 for overview, 143.84 for detail, 155.64 for status updates and
+  **304.99 for creation**. Creation missed the provisional 200 ms target.
+  All 50 approved jobs succeeded. Worker execution p95 was 59.65 ms and
+  queue age p95 was 1,659.80 ms. This short, shared-machine burst does
+  not establish production performance.
+
+### Verification record
+
+Node 24.22.3, npm workspaces, disposable PostgreSQL 17.12 and system Chromium.
+The checks below ran locally. No public deployment or production data.
+
+| Command or check | Observed result |
+| --- | --- |
+| `npm ci --prefer-offline --no-audit`, `npm run typecheck`, `npm run lint` | Passed. The final lockfile installed 305 packages. |
+| `npm test`, `npm run test:dev`, `npm run test:codex` | 31 root, 2 launcher and 6 offline checks passed. |
+| `node apps/api/scripts/migrate.mjs` with each disposable DATABASE_URL | Fresh through 0018, upgrade from 0016, repeat and checksum verification passed. Integration coverage includes prior assignments, legacy keys and failed migration rollback. |
+| `npm run test:integration` | 63 passed, zero skipped. Includes 29 project operations under missing and foreign credentials, all three v1 regressions, telemetry redaction and contract checks. |
+| `npm run build -w @jekro/web`, `npm run openapi` | Passed. Vite warned about a 752.01 kB minified chunk. Python jsonschema checked all 42 generated component schemas against draft 2020-12. |
+| `npm audit --audit-level=high`, `npm audit --omit=dev --audit-level=moderate` | Both reported zero vulnerabilities. |
+| `COMPOSE_PROJECT_NAME=rcjekro PORT=3116 JEKRO_WEB_PORT=5176 npm run dev` | After clean dependency install, the launcher reused isolated Compose Postgres. Health, readiness, auth and demo returned 200 through Vite. Docker builds also installed from the lockfile in clean image stages. |
+| `JEKRO_CHROMIUM_PATH=/usr/bin/chromium JEKRO_BROWSER_WORKER_DATABASE_URL="$DATABASE_URL" npm run test:browser -w @jekro/web` | 10 passed, zero skipped on a single clean rerun with the API, Vite and real worker. |
+| `node scripts/accept-m1.mjs` with loopback `jekro_acceptance` | Passed both decisions, API and worker restart, replay, trace correlation and queue metrics. |
+| `docker compose config --quiet` and `docker compose -p jekrorc -f compose.production.yaml config --quiet` | Passed. |
+| Production commands below | Both images built, smoke passed with restart, 3/3 Chromium scenarios passed. Disposable stack stopped after checks. |
+| `git diff --check origin/main` | Passed. Reviewed tracked changes and scanned additions for credentials and accidental artifacts. |
+
+Production checks used temporary generated secrets, port 18080 and enabled
+accounts, demo and telemetry only for the isolated run.
+
+```sh
+docker build --secret id=npm_ca,src="$CODEX_PROXY_CERT" --target runtime -t jekro-runtime:local .
+docker build --secret id=npm_ca,src="$CODEX_PROXY_CERT" --target web -t jekrorc-web .
+docker compose -p jekrorc -f compose.production.yaml up --no-build -d --wait --wait-timeout 120
+node deploy/smoke.mjs -p jekrorc -f compose.production.yaml
+JEKRO_CHROMIUM_PATH=/usr/bin/chromium JEKRO_BROWSER_URL=http://127.0.0.1:18080 node --test apps/web/integration/agent-workflow.browser.test.mjs
+```
+
+**Acceptance observations.** These are scripted browser and HTTP runs
+against real processes. Human hands-on acceptance is outstanding. From a
+new account, project and assignment, both triage runs recorded the two
+expected policy approvals. Approving closure produced Done, High, version 3
+and 12 events. Rejecting produced Open, High, version 2 and 10 events.
+The original token still worked after both services restarted. Replaying
+returned the same three action IDs and unchanged ticket and event data per
+run. The browser also created a separate ticket assigned to the account,
+reassigned it to the agent, cancelled deletion, then confirmed and reloaded.
+
+**Failures and limits.** On the baseline the new FR-3 tests saw 400 for
+an unsupported assignee edit and 404 for missing deletion. Both tests now
+pass. An initial Vite binary path was incorrect and two local test launches
+overlapped during recovery. The final browser run used one launcher.
+The SDK peer range excluded API 1.10.0. The lockfile uses compatible API
+1.9.0 and the current trace package, without a peer override. Firefox and
+WebKit were unavailable locally. Their download hosts were outside the
+environment allowlist. Check the CI browser matrix. No separate fresh
+clone was installed. The earlier v1 red tests demonstrated missing routes,
+so evidence of reproducing all historical defects remains incomplete.
+
+### Migration, recovery and release gates
+
+1. Back up and verify restore separately. Pause API writes and workers.
+   Apply `node apps/api/scripts/migrate.mjs` under the existing migration
+   lock. 0017 adds nullable deletion fields, a check, immutability trigger
+   and active-child index. Plan for table locks, validation and index build.
+   0018 adds a nullable trace parent to actions. Existing tickets stay live
+   and earlier actions need no trace backfill. Retain the 0014–0016 notes
+   below for older installations.
+2. Deploy matching worker, API and web versions. Check readiness, heartbeat,
+   queue counts and both review paths before reopening writes. Failed DDL
+   rolls back. Correct the cause and retry. After deletion, older services
+   could expose deleted tickets or append comments. Keep the schema, pause
+   dispatch and roll forward. A restore drill was not performed.
+3. Keep open registration off shared systems. Scope checks remain application
+   enforced. The PRD calls for RLS and architecture §5 leaves timing open.
+   No RLS policy, new hosting platform, M2 or M3 functionality was added.
+
+- [x] Verify all ten functional paths, migrations, local checks and production smoke.
+- [ ] Require green GitHub Actions for the final head and independent human review.
+- [ ] Confirm deletion and demo retention semantics, policy defaults and ADR coverage.
+      ADRs 0005, 0006, 0009 and 0010 remain proposed.
+- [ ] Decide whether RLS blocks M1 or has an explicitly approved later milestone.
+- [ ] Review the v1 evidence gap, HTTP design differences and the creation p95 miss.
+      Repeat the load check on the target laptop before setting a release budget.
+- [ ] Perform maintainer acceptance and sign off separately before release.
+
 ## Replacement review of [PR #35](https://github.com/gtrman97/jekro/pull/35)
 
 **Hold merge for CI and human review. M1 is incomplete.** This branch includes
