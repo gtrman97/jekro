@@ -20,3 +20,13 @@ test("persisted job and action state determine progress", () => {
   assert.equal(workflowPollingInterval("2020-01-01T00:00:00Z"), false);
   assert.equal(workflowPollingInterval(null), false);
 });
+
+test("subtickets survive parent edits while closing and assignment require a current version", () => {
+  const pending = { status: "proposed", baseVersion: 3, expired: false };
+  for (const actionType of ["add_comment", "create_subticket"]) {
+    assert.equal(proposalState({ ...pending, actionType }, 4, false), "Awaiting approval");
+  }
+  for (const actionType of ["set_status", "set_priority", "assign_ticket", "close_ticket"]) {
+    assert.equal(proposalState({ ...pending, actionType }, 4, false), "Stale");
+  }
+});

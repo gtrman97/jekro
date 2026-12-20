@@ -9,6 +9,7 @@ import { TypeAnimation } from "react-type-animation";
 import type { DemoSession } from "@jekro/shared";
 import { ApiError, demoAvailable, errorMessage, openDemo } from "./api.ts";
 import { restoreSession, saveSession } from "./session.ts";
+import { AccountAccess } from "./AccountAccess.tsx";
 import { Workspace } from "./Workspace.tsx";
 
 export function App() {
@@ -16,9 +17,9 @@ export function App() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const endSession = useCallback(() => {
+  const endSession = useCallback((expired = true) => {
     saveSession(undefined, null);
-    setCurrent({ session: null, expired: true });
+    setCurrent({ session: null, expired });
     queryClient.removeQueries({ queryKey: ["workspace"] });
     void navigate("/", { replace: true });
   }, [navigate, queryClient]);
@@ -37,14 +38,15 @@ export function App() {
     };
   }, [session, endSession]);
 
+  const enter = (next: DemoSession) => {
+    saveSession(undefined, next);
+    setCurrent({ session: next, expired: false });
+    queryClient.removeQueries({ queryKey: ["workspace"] });
+    void navigate("/workspace", { replace: true });
+  };
   const begin = useMutation({
     mutationFn: (previous?: DemoSession) => openDemo(previous),
-    onSuccess: (next) => {
-      saveSession(undefined, next);
-      setCurrent({ session: next, expired: false });
-      queryClient.removeQueries({ queryKey: ["workspace"] });
-      void navigate("/workspace", { replace: true });
-    },
+    onSuccess: enter,
     onError: (error) => {
       if (error instanceof ApiError && error.status === 401) {
         endSession();
@@ -57,13 +59,17 @@ export function App() {
     return <Workspace
       session={session}
       onExpired={endSession}
-      onReset={() => begin.mutate(session)}
+      onReset={() => {
+        if (session.username) endSession(false);
+        else begin.mutate(session);
+      }}
       resetPending={begin.isPending}
       resetError={begin.error}
     />;
   }
   return <Welcome
     expired={expired}
+    enter={enter}
     start={() => begin.mutate(undefined)}
     pending={begin.isPending}
     error={begin.error}
@@ -79,14 +85,15 @@ const headlinePhrases = [
 const [firstHeadlinePhrase] = headlinePhrases;
 const headlineSequence = headlinePhrases.flatMap((phrase) => [phrase, 2400, ""]);
 
-function Welcome({ expired, start, pending, error }: {
+function Welcome({ expired, start, pending, error, enter }: {
+  enter: (session: DemoSession) => void;
   expired: boolean; start: () => void; pending: boolean; error: Error | null;
 }) {
   const available = useQuery({ queryKey: ["demo-availability"], queryFn: demoAvailable });
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)", { noSsr: true });
   const [headlineCycle, setHeadlineCycle] = useState(0);
   return <div className="welcome">
-    <header className="welcome-header"><Brand /><AppearanceToggle /></header>
+    <header className="welcome-header"><Brand /><div><AccountAccess enter={enter} /><AppearanceToggle /></div></header>
     <main className="welcome-main">
       <section className="welcome-card" aria-labelledby="welcome-title">
         <h1 id="welcome-title">
@@ -117,7 +124,7 @@ function Welcome({ expired, start, pending, error }: {
           </span>
         </h1>
         <p>A shared workspace designed for Humans and AI agents to tackle engineering tickets together.</p>
-        {expired && <Alert severity="info">Your session ended. Start a new demo to keep exploring.</Alert>}
+        {expired && <Alert severity="info">Your session ended. Sign in or start a new demo.</Alert>}
         {error && <Alert severity="error">{errorMessage(error)}</Alert>}
         {available.isError && <Alert severity="error" action={
           <Button color="inherit" onClick={() => void available.refetch()}>Retry</Button>

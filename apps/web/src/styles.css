@@ -195,7 +195,7 @@ h1, h2, h3, p { margin: 0; }
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .sidebar { height: auto; position: static; padding: 12px 14px; }
   .sidebar .brand { margin: 0; }
-  .sidebar nav { display: flex; margin-top: 10px; }
+  .sidebar nav { display: flex; flex-wrap: wrap; margin-top: 10px; }
   .sidebar nav a { padding-block: 7px; min-height: 40px; }
   .sidebar-label, .sidebar-profile { display: none; }
   .topbar { height: 55px; }
@@ -256,6 +256,8 @@ h1, h2, h3, p { margin: 0; }
   margin-top: 1rem;
   padding: clamp(1rem, 3vw, 1.5rem);
 }
+
+.workflow-proposal, .workflow-history { overflow-wrap: anywhere; }
 
 .workflow-proposal {
   border: 1px solid var(--mui-palette-divider);

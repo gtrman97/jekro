@@ -2,7 +2,7 @@ import {
   claimNextJob, deadLetterExhaustedJobs, DefaultLedgerService, retryJob,
 } from "@jekro/ledger";
 import type { ActionDefinition } from "@jekro/ledger";
-import { internalActions, internalPayloads } from "@jekro/shared";
+import { InternalActionSchema, internalActions, internalPayloads } from "@jekro/shared";
 import type { Pool } from "pg";
 
 export const setStatus: ActionDefinition = {
@@ -48,6 +48,57 @@ const addComment: ActionDefinition = {
   },
 };
 
+const assignTicket: ActionDefinition = {
+  ...internalActions.assign_ticket,
+  validatePayload: (payload) => internalPayloads.assign_ticket.safeParse(payload).success,
+  async authorizeEffect(client, { projectId, payload }) {
+    const { assignee } = internalPayloads.assign_ticket.parse(payload);
+    const { rows: [row] } = await client.query<{ allowed: boolean }>(
+      "SELECT lock_ticket_assignee($1,$2,$3,$4) AS allowed",
+      [projectId, assignee.kind, assignee.id, InternalActionSchema.options],
+    );
+    return row?.allowed === true;
+  },
+  async execute(client, { projectId, targetId, payload }) {
+    const { assignee } = internalPayloads.assign_ticket.parse(payload);
+    const { rows: [ticket] } = await client.query<{ version: number }>(
+      `UPDATE tickets SET assigned_user_id=$3, assigned_agent_id=$4, version=version+1
+       WHERE project_id=$1 AND id=$2 RETURNING version`,
+      [projectId, targetId, assignee.kind === "user" ? assignee.id : null, assignee.kind === "agent" ? assignee.id : null],
+    );
+    if (!ticket) throw new Error("Execution target not found");
+    return { result: { assignee }, resultVersion: ticket.version };
+  },
+};
+
+const closeTicket: ActionDefinition = {
+  ...internalActions.close_ticket,
+  validatePayload: (payload) => internalPayloads.close_ticket.safeParse(payload).success,
+  async execute(client, { projectId, targetId, payload }) {
+    const { reason } = internalPayloads.close_ticket.parse(payload);
+    const { rows: [ticket] } = await client.query<{ version: number }>(
+      `UPDATE tickets SET status='done', version=version+1 WHERE project_id=$1 AND id=$2 RETURNING version`,
+      [projectId, targetId],
+    );
+    if (!ticket) throw new Error("Execution target not found");
+    return { result: { status: "done", reason }, resultVersion: ticket.version };
+  },
+};
+
+const createSubticket: ActionDefinition = {
+  ...internalActions.create_subticket,
+  validatePayload: (payload) => internalPayloads.create_subticket.safeParse(payload).success,
+  async execute(client, { projectId, targetId, payload }) {
+    const { title } = internalPayloads.create_subticket.parse(payload);
+    const { rows: [child] } = await client.query<{ id: string }>(
+      "INSERT INTO tickets (project_id, parent_id, title) VALUES ($1,$2,$3) RETURNING id",
+      [projectId, targetId, title],
+    );
+    if (!child) throw new Error("Subticket was not inserted");
+    return { result: { childId: child.id, title } };
+  },
+};
+
 export function createWorkerLedger(pool: Pool): DefaultLedgerService {
   return new DefaultLedgerService(
     pool,
@@ -59,7 +110,10 @@ export function createWorkerLedger(pool: Pool): DefaultLedgerService {
       );
       return ticket?.version;
     },
-    new Map([["set_status", setStatus], ["set_priority", setPriority], ["add_comment", addComment]]),
+    new Map([
+      ["set_status", setStatus], ["set_priority", setPriority], ["add_comment", addComment],
+      ["assign_ticket", assignTicket], ["close_ticket", closeTicket], ["create_subticket", createSubticket],
+    ]),
     async (client, { projectId, agentId, actionType }) => {
       const { rows: [agent] } = await client.query<{ permitted: boolean }>(
         `SELECT $3 = ANY(allowed_action_types) AS permitted

@@ -124,6 +124,7 @@ jobs:
         env:
           JEKRO_BROWSER_ENGINE: ${{ matrix.engine }}
           JEKRO_DEMO_ENABLED: "true"
+          JEKRO_ACCOUNTS_ENABLED: "true"
         run: |
           export JEKRO_JWT_SECRET="$(openssl rand -hex 32)"
           node apps/api/src/index.ts > /tmp/jekro-api.log 2>&1 &
@@ -146,10 +147,12 @@ jobs:
       - name: Install Chromium and test dependencies
         run: |
           npm ci
+          npm run build -w @jekro/shared
           npm exec -w @jekro/web -- playwright-core install --with-deps chromium
       - name: Build and exercise production services
         env:
           JEKRO_DEMO_ENABLED: "true"
+          JEKRO_ACCOUNTS_ENABLED: "true"
         run: |
           export JEKRO_DB_PASSWORD="$(openssl rand -hex 32)"
           export JEKRO_JWT_SECRET="$(openssl rand -hex 32)"

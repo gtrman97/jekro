@@ -6,15 +6,37 @@ import { statusLabels } from "./dashboard-data.ts";
 
 type Proposal = Workflow["proposals"][number];
 
-const actionLabels = {
+export const actionLabels = {
+  assign_ticket: { preview: "Assignment proposal", title: "Assign ticket" },
+  close_ticket: { preview: "Closure proposal", title: "Close ticket" },
+  create_subticket: { preview: "Subticket proposal", title: "Create subticket" },
   set_status: { preview: "Status change proposal", title: "Change ticket status" },
   set_priority: { preview: "Priority change proposal", title: "Change ticket priority" },
   add_comment: { preview: "Comment proposal", title: "Add a triage comment" },
 };
 
-function ProposalPreview({ proposal, current }: { proposal: Proposal; current: boolean }) {
+export function ProposalPreview({ proposal, current }: { proposal: Proposal; current: boolean }) {
   if (proposal.actionType === "add_comment") {
     return <Typography sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{proposal.payload.body}</Typography>;
+  }
+  if (proposal.actionType === "create_subticket") {
+    return <Typography>New child ticket · {proposal.payload.title}</Typography>;
+  }
+  if (proposal.actionType === "assign_ticket") {
+    const { from, to } = proposal.preview.assignee;
+    return <dl className="workflow-preview">
+      <div><dt>Previous assignee</dt><dd>{from ? `${from.kind} ${from.id}` : "Unassigned"}</dd></div>
+      <div><dt>Proposed assignee</dt><dd>{to.kind} {to.id}</dd></div>
+    </dl>;
+  }
+  if (proposal.actionType === "close_ticket") {
+    return <>
+      <dl className="workflow-preview">
+        <div><dt>Status at proposal</dt><dd>{statusLabels[proposal.preview.status.from]}</dd></div>
+        <div><dt>Proposed status</dt><dd>Done</dd></div>
+      </dl>
+      <Typography sx={{ whiteSpace: "pre-wrap" }}>Reason · {proposal.payload.reason}</Typography>
+    </>;
   }
   const status = proposal.actionType === "set_status";
   const field = status ? "status" : "priority";
@@ -33,7 +55,7 @@ function DateTime({ value }: { value: string }) {
 }
 
 export function TicketAgentWorkflow({ workflow, mayApprove, disabled, busy, running, approving, staleId,
-  run, approve, refresh }: {
+  run, decide, refresh }: {
   workflow: Workflow;
   mayApprove: boolean;
   disabled: boolean;
@@ -42,7 +64,7 @@ export function TicketAgentWorkflow({ workflow, mayApprove, disabled, busy, runn
   approving: string | undefined;
   staleId: string | undefined;
   run: (action: InternalAction) => void;
-  approve: (proposal: Proposal) => void;
+  decide: (proposal: Proposal, decision: "approve" | "reject") => void;
   refresh: () => void;
 }) {
   const { ticket, agent, proposals } = workflow;
@@ -95,7 +117,8 @@ export function TicketAgentWorkflow({ workflow, mayApprove, disabled, busy, runn
               Proposed by {proposal.proposerName} · <DateTime value={proposal.createdAt} />
             </Typography>
             <Typography variant="body2" color="text.secondary">
-              {proposal.actionType === "add_comment" ? "Append-only comment" : `Expected ticket version ${proposal.baseVersion}`}
+              {proposal.actionType === "add_comment" ? "Append-only comment"
+                : proposal.actionType === "create_subticket" ? "Creates a child independently of parent edits" : `Expected ticket version ${proposal.baseVersion}`}
               {proposal.status === "proposed" && <> · {proposal.expired ? "Expired" : "Expires"} <DateTime value={proposal.expiresAt} /></>}
             </Typography>
             {state === "Stale" && <Alert severity="warning">
@@ -110,7 +133,13 @@ export function TicketAgentWorkflow({ workflow, mayApprove, disabled, busy, runn
               The worker can apply this change after a reviewer approves it.
             </Typography>}
             {mayApprove && (state === "Awaiting approval" || state === "Stale") &&
-              <Box><Button variant="contained" disabled={state === "Stale" || disabled || busy} onClick={() => approve(proposal)}>{approving === proposal.id ? "Approving…" : "Approve proposal"}</Button></Box>}
+              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: "wrap" }}>
+                <Button variant="contained" disabled={state === "Stale" || disabled || busy}
+                  onClick={() => decide(proposal, "approve")}>{approving === proposal.id ? "Approving…" : "Approve proposal"}</Button>
+                <Button color="error" disabled={disabled || busy} onClick={() => decide(proposal, "reject")}>
+                  Reject proposal
+                </Button>
+              </Stack>}
           </Stack>
         </Box>;
       })}
@@ -128,15 +157,22 @@ const historyLabels: Record<string, string> = {
   job_dead_lettered: "Execution needs review after repeated failures",
 };
 
-function historyLabel(event: { eventType: string; actionType: string }) {
+function historyLabel(event: { eventType: string; actionType: string; actorType: string | null }) {
+  if (event.eventType === "action_approved" && event.actorType === "policy") return "Policy approved the change and queued execution";
   if (event.eventType === "action_proposed") {
     if (event.actionType === "set_priority") return "Agent proposed a priority change";
     if (event.actionType === "add_comment") return "Agent proposed a triage comment";
+    if (event.actionType === "close_ticket") return "Agent proposed closing the ticket";
+    if (event.actionType === "assign_ticket") return "Agent proposed an assignment";
+    if (event.actionType === "create_subticket") return "Agent proposed a subticket";
     return "Agent proposed a status change";
   }
   if (event.eventType === "action_succeeded") {
     if (event.actionType === "set_priority") return "Worker changed the ticket priority";
     if (event.actionType === "add_comment") return "Worker posted the triage comment";
+    if (event.actionType === "close_ticket") return "Worker closed the ticket";
+    if (event.actionType === "assign_ticket") return "Worker assigned the ticket";
+    if (event.actionType === "create_subticket") return "Worker created a subticket";
     return "Worker changed the ticket status";
   }
   return historyLabels[event.eventType] ?? event.eventType.replaceAll("_", " ");
@@ -153,11 +189,16 @@ export function TicketActionHistory({ history }: {
           <Typography sx={{ fontWeight: 600 }}>{historyLabel(event)}</Typography>
           <Typography variant="body2" color="text.secondary">
             {event.actorName ?? event.actorId ?? (event.actorType === "system" ? "System" : event.actorType ?? "Unknown actor")}
+            {event.actorType === "policy" && event.details?.policy_rule_version && ` v${event.details.policy_rule_version}`}
             {" · "}<DateTime value={event.createdAt} />
           </Typography>
           {event.result?.body && <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
             {event.result.body}
           </Typography>}
+          {event.result?.reason && <Typography variant="body2">{event.result.reason}</Typography>}
+          {event.result?.title && <Typography variant="body2">{event.result.title} · {event.result.childId}</Typography>}
+          {event.result?.assignee && <Typography variant="body2">{event.result.assignee.kind} · {event.result.assignee.id}</Typography>}
+          {event.result?.status && <Typography variant="body2">Status set to {statusLabels[event.result.status]}.</Typography>}
           {event.result?.priority && <Typography variant="body2">Priority set to {event.result.priority}.</Typography>}
           {event.details?.cause === "stale_proposal" && <Typography variant="body2">
             The ticket changed before execution. The worker preserved the newer ticket version.

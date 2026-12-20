@@ -101,6 +101,7 @@ try {
   }
   if (Buffer.byteLength(env.JEKRO_JWT_SECRET) < 32) throw new Error("JEKRO_JWT_SECRET requires at least 32 bytes");
   env.JEKRO_DEMO_ENABLED ??= "true";
+  env.JEKRO_ACCOUNTS_ENABLED ??= "true";
   env.HOST = "127.0.0.1";
   env.PORT = String(apiPort);
   env.JEKRO_API_TARGET = `http://127.0.0.1:${apiPort}`;

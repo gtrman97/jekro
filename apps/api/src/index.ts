@@ -10,7 +10,7 @@ const port = Number(process.env.PORT ?? 3000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT");
 const host = process.env.HOST ?? "127.0.0.1";
 pool.on("error", () => console.error(JSON.stringify({ event: "api_database_connection_lost" })));
-const server = createApp({ pool, jwtSecret, demoEnabled }).listen(port, host, () => {
+const server = createApp({ pool, jwtSecret, demoEnabled, accountsEnabled: process.env.JEKRO_ACCOUNTS_ENABLED === "true" }).listen(port, host, () => {
   console.log(JSON.stringify({ event: "api_listening", port }));
 });
 let stopping = false;

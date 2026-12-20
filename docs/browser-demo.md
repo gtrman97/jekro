@@ -21,9 +21,12 @@ For individual starts, first build with `npm run typecheck` and apply
 `node apps/api/scripts/migrate.mjs` with the intended `DATABASE_URL`. Use
 `npm start -w @jekro/api`, `npm start -w @jekro/worker`, and
 `npm run dev -w @jekro/web -- --host 127.0.0.1` in separate terminals.
-Set the JWT secret and demo flag in the API terminal. The worker needs the
-database URL. If the API port differs from 3000, set `JEKRO_API_TARGET` in
+Set the JWT secret and demo flag in the API terminal. For the account-based
+workflow also set `JEKRO_ACCOUNTS_ENABLED=true` on the disposable API.
+The worker needs the database URL. If the API port differs from 3000, set `JEKRO_API_TARGET` in
 the Vite terminal.
+
+See the [assigned triage scenario](authenticated-workflow.md#repeatable-triage) for the account-based flow. The seeded demo retains manual approvals. Review or reject a proposal from its ticket or the Approvals inbox.
 
 ## Engineering tickets
 
@@ -246,12 +249,14 @@ integration test proposes a change as an agent, moves the ticket as the
 human reviewer, then verifies that approval returns `stale_proposal` and
 the worker has no effect to run.
 
-With the local disposable demo API and Vite server running, run
-`npm run test:browser -w @jekro/web`. Set `JEKRO_CHROMIUM_PATH` to an
+With the local disposable API and Vite server running, enable both demo
+sessions and local accounts. Build the shared package on the test host with
+`npm run build -w @jekro/shared`, then run `npm run test:browser -w @jekro/web`.
+Set `JEKRO_CHROMIUM_PATH` to an
 existing Chromium executable, or install Playwright's Chromium with
 `npm exec -w @jekro/web -- playwright-core install chromium`.
-Use `JEKRO_BROWSER_URL` if the app is served on a different local URL.
-The browser tests create and reset their own demo workspaces. To assert the
+Use `JEKRO_BROWSER_URL` for a different port on `http://127.0.0.1`.
+The tests create their own demo workspaces and a persistent local test account. To assert the
 worker delay deterministically on a disposable database, leave the standalone
 worker stopped and set `JEKRO_BROWSER_WORKER_DATABASE_URL` to the same URL as
 the running API. The workflow test starts the actual worker after asserting

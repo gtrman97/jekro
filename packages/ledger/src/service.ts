@@ -12,6 +12,7 @@ import type {
   ActionDefinition,
   ApprovalAuthorizer,
   ApprovalContext,
+  ApprovalPolicy,
   AuthorizeExecutionScope,
   AuthorizeProposal,
   InternalActionResult,
@@ -67,7 +68,7 @@ export class DefaultLedgerService implements LedgerService {
     return agent?.is_active === true;
   }
 
-  async proposeAction(input: ProposalInput, authorize?: AuthorizeProposal): Promise<LedgerProposal> {
+  async proposeAction(input: ProposalInput, authorize?: AuthorizeProposal, policy?: ApprovalPolicy): Promise<LedgerProposal> {
     const payloadHash = hashProposal(input);
     const payload = JSON.stringify(input.payload);
     const preview = JSON.stringify(input.preview);
@@ -140,6 +141,14 @@ export class DefaultLedgerService implements LedgerService {
         actor_id: input.agentId,
         details: { payload_hash: payloadHash, base_version: baseVersion, staleness_rule: definition.staleness },
       }).compile());
+      // Only a new proposal can trigger policy. A retry never re-decides old work.
+      if (policy) {
+        const decision = await this.decide(client, proposal.id, {
+          projectId: input.projectId, actorType: "policy", actorId: policy.actorId,
+          policyVersion: policy.policyVersion, approvedPayloadHash: proposal.payloadHash,
+        }, "approved");
+        return { ...proposal, status: decision?.status ?? "expired" };
+      }
       return proposal;
     });
   }
@@ -194,79 +203,96 @@ export class DefaultLedgerService implements LedgerService {
     return original?.matches === true;
   }
 
-  async approveAction(actionId: string, context: ApprovalContext, authorizeSession?: TransactionAuthorization): Promise<LedgerAction> {
-    const approved = await withTransaction(this.pool, async (client) => {
-      // Lock session scope before action and membership rows to coordinate with reset.
-      await authorizeSession?.(client);
-      const action = await this.lockAction(client, context.projectId, actionId);
-      await this.authorizer.authorizeApproval(client, action.id, action.projectId, context);
+  approveAction(actionId: string, context: ApprovalContext, authorizeSession?: TransactionAuthorization) {
+    return this.review(actionId, context, "approved", authorizeSession);
+  }
 
-      if (action.state === "expired") return null;
-      if (action.state !== "proposed") throw new LedgerConflict("not_pending", "Action is not awaiting approval");
+  rejectAction(actionId: string, context: Extract<ApprovalContext, { actorType: "person" }>,
+    authorizeSession?: TransactionAuthorization) {
+    if (context.actorType !== "person") throw new Error("Only people can reject proposals");
+    return this.review(actionId, context, "rejected", authorizeSession);
+  }
+
+  private async review(actionId: string, context: ApprovalContext, decision: "approved" | "rejected",
+    authorizeSession?: TransactionAuthorization): Promise<LedgerAction> {
+    const result = await withTransaction(this.pool, (client) =>
+      this.decide(client, actionId, context, decision, authorizeSession));
+    // Commit expiration and its audit event before reporting the conflict.
+    if (!result) throw new LedgerConflict("proposal_expired", "Action has expired");
+    return result;
+  }
+
+  private async decide(client: PoolClient, actionId: string, context: ApprovalContext,
+    decision: "approved" | "rejected", authorizeSession?: TransactionAuthorization): Promise<LedgerAction | null> {
+    // Lock session scope before action and membership rows to coordinate with reset.
+    await authorizeSession?.(client);
+    const action = await this.lockAction(client, context.projectId, actionId);
+    await this.authorizer.authorizeApproval(client, action.id, action.projectId, context);
+
+    if (action.state === "expired") return null;
+    if (action.state !== "proposed") throw new LedgerConflict("not_pending", "Action is not awaiting approval");
+    if (await expireProposal(client, action.projectId, action.id)) return null;
+    if (!await this.matchesProposalHash(client, action, context.approvedPayloadHash)) {
+      throw new LedgerConflict("proposal_changed", "Approved payload does not match the proposal");
+    }
+    if (!context.actorId.trim() || (context.actorType === "policy" && !context.policyVersion?.trim())) {
+      throw new Error("Approval requires an actor identity and, for policies, a rule version");
+    }
+    if (!await this.agentIsActive(client, action.projectId, action.proposed_by_agent_id)) {
+      throw new Error("Proposing agent is inactive");
+    }
+
+    if (action.staleness_rule === null || this.actions.get(action.actionType)?.staleness !== action.staleness_rule) {
+      throw new LedgerConflict("staleness_rule_changed", "Action staleness rule is unknown or has changed; propose again");
+    }
+    if (decision === "approved" && action.staleness_rule === "strict") {
+      const version = await this.lockTargetVersion(client, action.projectId, action.targetId);
+      // The ticket lock may have taken long enough for the proposal to expire.
       if (await expireProposal(client, action.projectId, action.id)) return null;
-      if (!await this.matchesProposalHash(client, action, context.approvedPayloadHash)) {
-        throw new LedgerConflict("proposal_changed", "Approved payload does not match the proposal");
+      if (version === undefined) throw new LedgerNotFound("Approval target not found");
+      if (version !== action.base_version) {
+        throw new LedgerConflict("stale_proposal", "Action is stale: target version has changed");
       }
-      if (!context.actorId.trim() || (context.actorType === "policy" && !context.policyVersion?.trim())) {
-        throw new Error("Approval requires an actor identity and, for policies, a rule version");
-      }
-      if (!await this.agentIsActive(client, action.projectId, action.proposed_by_agent_id)) {
-        throw new Error("Proposing agent is inactive");
-      }
+    }
 
-      if (action.staleness_rule === null || this.actions.get(action.actionType)?.staleness !== action.staleness_rule) {
-        throw new LedgerConflict("staleness_rule_changed", "Action staleness rule is unknown or has changed; propose again");
-      }
-      if (action.staleness_rule === "strict") {
-        const version = await this.lockTargetVersion(client, action.projectId, action.targetId);
-        // The ticket lock may have taken long enough for the proposal to expire.
-        if (await expireProposal(client, action.projectId, action.id)) return null;
-        if (version === undefined) throw new LedgerNotFound("Approval target not found");
-        if (version !== action.base_version) {
-          throw new LedgerConflict("stale_proposal", "Action is stale: target version has changed");
-        }
-      }
+    if (!await this.matchesOriginalProposal(client, action)) {
+      throw new LedgerConflict("proposal_changed", "Action no longer matches its original proposal");
+    }
 
-      if (!await this.matchesOriginalProposal(client, action)) {
-        throw new LedgerConflict("proposal_changed", "Action no longer matches its original proposal");
-      }
+    // The action and target locks may have outlasted the session.
+    await authorizeSession?.(client);
+    const result = await query(client, this.db.updateTable("actions")
+      .set({ state: decision, approved_at: decision === "approved" ? sql`statement_timestamp()` : null })
+      .where("project_id", "=", action.projectId)
+      .where("id", "=", action.id)
+      .where("state", "=", "proposed")
+      .where("expires_at", ">", sql<Date>`statement_timestamp()`)
+      .compile());
+    if (result.rowCount !== 1) {
+      await expireProposal(client, action.projectId, action.id);
+      return null;
+    }
 
-      // The action and target locks may have outlasted the session.
-      await authorizeSession?.(client);
-      const result = await query(client, this.db.updateTable("actions")
-        .set({ state: "approved", approved_at: sql`statement_timestamp()` })
-        .where("project_id", "=", action.projectId)
-        .where("id", "=", action.id)
-        .where("state", "=", "proposed")
-        .where("expires_at", ">", sql<Date>`statement_timestamp()`)
-        .compile());
-      if (result.rowCount !== 1) {
-        await expireProposal(client, action.projectId, action.id);
-        return null;
-      }
-
-      await query(client, this.db.insertInto("action_events")
-        .values({
-          action_id: action.id,
-          event_type: "action_approved",
-          from_state: "proposed",
-          to_state: "approved",
-          actor_type: context.actorType,
-          actor_id: context.actorId,
-          details: {
-            approved_payload_hash: context.approvedPayloadHash,
-            base_version: action.base_version,
-            staleness_rule: action.staleness_rule,
-            ...(context.actorType === "policy" ? { policy_rule_version: context.policyVersion } : {}),
-          },
-        })
-        .compile());
+    await query(client, this.db.insertInto("action_events")
+      .values({
+        action_id: action.id,
+        event_type: decision === "approved" ? "action_approved" : "action_rejected",
+        from_state: "proposed",
+        to_state: decision,
+        actor_type: context.actorType,
+        actor_id: context.actorId,
+        details: decision === "rejected" ? { rejected_payload_hash: context.approvedPayloadHash } : {
+          approved_payload_hash: context.approvedPayloadHash,
+          base_version: action.base_version,
+          staleness_rule: action.staleness_rule,
+          ...(context.actorType === "policy" ? { policy_rule_version: context.policyVersion } : {}),
+        },
+      })
+      .compile());
+    if (decision === "approved") {
       await query(client, this.db.insertInto("jobs").values({ action_id: action.id }).compile());
-      return { id: action.id, status: "approved" as const, createdAt: action.created_at };
-    });
-    // Report rejection after committing the expired state and its audit event.
-    if (!approved) throw new LedgerConflict("proposal_expired", "Action has expired");
-    return approved;
+    }
+    return { id: action.id, status: decision, createdAt: action.created_at };
   }
 
   async executeAction(projectId: string, jobId: string, leaseToken: string): Promise<LedgerAction> {
@@ -333,7 +359,9 @@ export class DefaultLedgerService implements LedgerService {
             else if (permitted !== true) throw new Error("Execution scope could not be established");
             // Classify invalid payloads before the effect has a chance to write.
             else if (!definition.validatePayload(action.payload)) cause = "invalid_payload";
-            else effect = await definition.execute(client, action);
+            else if (definition.authorizeEffect && await definition.authorizeEffect(client, action) !== true) {
+              cause = "scope_changed";
+            } else effect = await definition.execute(client, action);
           }
         }
       }
