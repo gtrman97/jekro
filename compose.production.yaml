@@ -39,6 +39,7 @@ services:
     <<: *runtime
     environment:
       <<: *database-url
+      JEKRO_TELEMETRY: ${JEKRO_TELEMETRY:-false}
       HOST: 0.0.0.0
       JEKRO_JWT_SECRET: ${JEKRO_JWT_SECRET:?Set JEKRO_JWT_SECRET}
       JEKRO_DEMO_ENABLED: ${JEKRO_DEMO_ENABLED:-false}
@@ -62,6 +63,7 @@ services:
     command: ["node", "apps/worker/src/index.ts"]
     environment:
       <<: *database-url
+      JEKRO_TELEMETRY: ${JEKRO_TELEMETRY:-false}
       JEKRO_WORKER_HEARTBEAT_FILE: /tmp/jekro-worker-heartbeat
     depends_on:
       migrate:

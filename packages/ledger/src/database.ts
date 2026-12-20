@@ -8,6 +8,7 @@ interface Actions {
   id: Generated<string>;
   project_id: string;
   ticket_id: string;
+  trace_parent: string | null;
   proposed_by_agent_id: string;
   idempotency_key: string;
   action_type: string;

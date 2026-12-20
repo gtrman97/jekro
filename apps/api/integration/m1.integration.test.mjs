@@ -543,3 +543,45 @@ test("active children block deletion and competing writes have just one winner",
   assert.ok((deletion.status === 204 && change.status === 404) || (deletion.status === 409 && change.status === 200));
   assert.equal((await pool.query("SELECT version FROM tickets WHERE id=$1", [id])).rows[0].version, 2);
 });
+
+test("OpenTelemetry spans follow committed proposal, review and execution without exposing payloads", async (t) => {
+  const { reportMetrics } = await import("../../worker/src/metrics.ts");
+  const previous = process.env.JEKRO_TELEMETRY;
+  t.after(() => {
+    if (previous === undefined) delete process.env.JEKRO_TELEMETRY;
+    else process.env.JEKRO_TELEMETRY = previous;
+  });
+  process.env.JEKRO_TELEMETRY = "true";
+  const lines = [];
+  t.mock.method(console, "log", line => lines.push(JSON.parse(line)));
+  const { request, fixture, pool, work } = await setup(t);
+  const { path, admin, manager } = await fixture();
+  const { key } = await agentFor(request, path, admin);
+  const title = randomUUID();
+  const { id } = await request(201, admin, "POST", path + "/tickets", { title });
+  const body = randomUUID();
+  const action = await request(200, key, "POST", path + "/actions", {
+    actionType: "add_comment", ticketId: id, baseVersion: 1, payload: { body },
+  }, body);
+  await request(200, manager, "POST", path + "/actions/" + action.id + "/approve", { payloadHash: action.payloadHash });
+  await reportMetrics(pool);
+  assert.equal(await work(), true);
+  await reportMetrics(pool);
+  const spans = lines.filter(line => line.event === "action_span");
+  assert.deepEqual(spans.map(s => s.name), ["action.propose", "action.approve", "action.execute"]);
+  assert.equal(new Set(spans.map(s => s.trace_id)).size, 1);
+  assert.equal(spans[1].parent_span_id, spans[0].span_id);
+  assert.equal(spans[2].parent_span_id, spans[1].span_id);
+  assert.ok(spans.every(s => s.action_id === action.id && !s.error && s.duration_ms >= 0));
+  const [queued, completed] = lines.filter(line => line.event === "ledger_metrics");
+  assert.equal(queued.queue_depth, 1);
+  assert.equal(completed.queue_depth, 0);
+  assert.equal(completed.actions_by_state.succeeded, 1);
+  assert.equal(completed.completed, 1);
+  assert.equal(completed.retries, 0);
+  assert.equal(completed.dead_letters, 0);
+  assert.ok(lines.find(line => line.event === "job_claimed").queue_age_ms >= 0);
+  for (const secret of [title, body, key, admin, manager, action.payloadHash]) {
+    assert.ok(!JSON.stringify(lines).includes(secret));
+  }
+});

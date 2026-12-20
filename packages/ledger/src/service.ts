@@ -7,7 +7,8 @@ import { createLedgerDatabase } from "./database.js";
 import type { LedgerDatabase } from "./database.js";
 import { expireProposal } from "./expire-proposals.js";
 import { hashProposal } from "./proposal-hash.js";
-import { withTransaction } from "./transaction.js";
+import { actionTransaction } from "./telemetry.js";
+import type { StartSpan } from "./telemetry.js";
 import type {
   ActionDefinition,
   ApprovalAuthorizer,
@@ -73,7 +74,7 @@ export class DefaultLedgerService implements LedgerService {
     const payload = JSON.stringify(input.payload);
     const preview = JSON.stringify(input.preview);
 
-    return withTransaction(this.pool, async (client) => {
+    return actionTransaction(this.pool, async (client, start) => {
       await authorize?.(client);
       if (!await this.agentIsActive(client, input.projectId, input.agentId)) {
         throw new Error("Proposing agent is inactive or outside the project");
@@ -108,6 +109,7 @@ export class DefaultLedgerService implements LedgerService {
         .values({
           project_id: input.projectId,
           ticket_id: input.targetId,
+          trace_parent: start("propose"),
           proposed_by_agent_id: input.agentId,
           idempotency_key: input.idempotencyKey,
           action_type: input.actionType,
@@ -143,7 +145,7 @@ export class DefaultLedgerService implements LedgerService {
       }).compile());
       // Only a new proposal can trigger policy. A retry never re-decides old work.
       if (policy) {
-        const decision = await this.decide(client, proposal.id, {
+        const decision = await this.decide(client, start, proposal.id, {
           projectId: input.projectId, actorType: "policy", actorId: policy.actorId,
           policyVersion: policy.policyVersion, approvedPayloadHash: proposal.payloadHash,
         }, "approved");
@@ -158,7 +160,7 @@ export class DefaultLedgerService implements LedgerService {
       .select([
         "id", "state", "payload_hash", "base_version", "staleness_rule", "ticket_id as targetId",
         "action_type as actionType", "payload", "preview", "execution_class",
-        "project_id as projectId", "proposed_by_agent_id", "created_at",
+        "project_id as projectId", "proposed_by_agent_id", "created_at", "trace_parent",
       ])
       .where("project_id", "=", projectId)
       .where("id", "=", actionId)
@@ -215,18 +217,19 @@ export class DefaultLedgerService implements LedgerService {
 
   private async review(actionId: string, context: ApprovalContext, decision: "approved" | "rejected",
     authorizeSession?: TransactionAuthorization): Promise<LedgerAction> {
-    const result = await withTransaction(this.pool, (client) =>
-      this.decide(client, actionId, context, decision, authorizeSession));
+    const result = await actionTransaction(this.pool, (client, start) =>
+      this.decide(client, start, actionId, context, decision, authorizeSession));
     // Commit expiration and its audit event before reporting the conflict.
     if (!result) throw new LedgerConflict("proposal_expired", "Action has expired");
     return result;
   }
 
-  private async decide(client: PoolClient, actionId: string, context: ApprovalContext,
+  private async decide(client: PoolClient, start: StartSpan, actionId: string, context: ApprovalContext,
     decision: "approved" | "rejected", authorizeSession?: TransactionAuthorization): Promise<LedgerAction | null> {
     // Lock session scope before action and membership rows to coordinate with reset.
     await authorizeSession?.(client);
     const action = await this.lockAction(client, context.projectId, actionId);
+    const parent = start(decision === "approved" ? "approve" : "reject", action.trace_parent);
     await this.authorizer.authorizeApproval(client, action.id, action.projectId, context);
 
     if (action.state === "expired") return null;
@@ -262,7 +265,8 @@ export class DefaultLedgerService implements LedgerService {
     // The action and target locks may have outlasted the session.
     await authorizeSession?.(client);
     const result = await query(client, this.db.updateTable("actions")
-      .set({ state: decision, approved_at: decision === "approved" ? sql`statement_timestamp()` : null })
+      .set({ state: decision, trace_parent: parent ?? action.trace_parent,
+        approved_at: decision === "approved" ? sql`statement_timestamp()` : null })
       .where("project_id", "=", action.projectId)
       .where("id", "=", action.id)
       .where("state", "=", "proposed")
@@ -296,7 +300,7 @@ export class DefaultLedgerService implements LedgerService {
   }
 
   async executeAction(projectId: string, jobId: string, leaseToken: string): Promise<LedgerAction> {
-    return withTransaction(this.pool, async (client) => {
+    return actionTransaction(this.pool, async (client, start) => {
       // Match dead-letter processing's job-before-action lock order.
       const { rows: [job] } = await client.query<{ action_id: string }>(
         `SELECT j.action_id FROM jobs j JOIN actions a ON a.id = j.action_id
@@ -306,6 +310,7 @@ export class DefaultLedgerService implements LedgerService {
       );
       if (!job) throw new Error("Execution job not found or lease lost");
       const action = await this.lockAction(client, projectId, job.action_id);
+      start("execute", action.trace_parent);
       if (action.state !== "approved" || action.execution_class !== "internal") {
         throw new Error("Action is not an approved internal action");
       }
