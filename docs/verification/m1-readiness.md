@@ -1,5 +1,65 @@
 # M1 readiness for December 31, 2026
 
+## Replacement review of [PR #35](https://github.com/gtrman97/jekro/pull/35)
+
+**Hold merge for CI and human review. M1 is incomplete.** This branch includes
+all eight commits through `4af85a6` on `0a42c98`. The December 19 sections below
+are the original implementation record. These results are from a separate run.
+
+### Findings and scope
+
+- FR-8 and ADR-0007. The ledger recorded the policy version, but parsing recent
+  history discarded it. A Chromium assertion on the original code found zero
+  versioned approvals instead of two. The shared schema now preserves the
+  optional field and history displays it beside the policy ID. Older events
+  without it still parse. The UI also omitted the resulting status of completed
+  changes. Browser assertions now check both the version and In Progress result.
+  No event rewrite, new migration, dependency or policy change was needed.
+- Reviewed the project checks, six action contracts, preview and hash binding,
+  review transaction, worker execution and migrations 0014–0016 against
+  PRD FR-1–10, architecture §§5–7 and the roadmap. Keep the rollout and
+  recovery steps below. In particular, review automatic grants on new projects
+  and the lock window for existing key rows before deployment.
+- FR-3 remains open. Agree on how deletion preserves events, children and
+  pending work before implementing version-checked Admin/Manager deletion.
+  Also confirm the RLS schedule and ADR coverage with the maintainer.
+  The three v1 regression tests pass. The original baseline failures showed
+  missing operations, so they do not prove reproduction of the v1 bugs.
+
+### Independent verification
+
+Node 24.22.3, isolated PostgreSQL 17 databases and system Chromium.
+Registered an account, logged in, created projects and assigned tickets,
+then used the HTTP triage helper with a real worker. Both runs recorded
+two policy approvals for the comment and priority. After restarting the API
+and worker with the same database and signing secret, the original JWT still
+read identical ticket details and every event in the same order.
+
+| Human decision | Ticket after restart | History |
+| --- | --- | --- |
+| Approve closure | Done, High, version 3 | 12 events ending in successful execution |
+| Reject closure | Open, High, version 2 | 10 events ending in rejection |
+
+| Check | Result |
+| --- | --- |
+| `npm ci --prefer-offline --no-audit`, `npm run typecheck`, `npm run lint` | Passed with a writable temporary npm cache. |
+| `npm test`, `npm run test:dev`, `npm run test:codex` | 31, 2 and 6 passed. |
+| `node apps/api/scripts/migrate.mjs`, `npm run test:integration` | Through 0016, 60 passed with no skips. Includes upgrade, repeat, checksum, rollback, concurrent reviews and replay without duplicate effects. |
+| `npm run build -w @jekro/web` | Passed with a 749.09 kB minified JS chunk warning. |
+| `npm audit --audit-level=high`, `npm audit --omit=dev --audit-level=moderate` | Both reported zero vulnerabilities. |
+| `docker compose config --quiet`, `docker compose -p review35prod -f compose.production.yaml config --quiet` | Both passed. |
+| Runtime and web Docker builds using the secret mount below, `node deploy/smoke.mjs -p review35prod -f compose.production.yaml` | Passed including API and worker restart. Production Chromium workflow command below passed 3/3 on port 18080. |
+| `npm run test:browser -w @jekro/web` with worker database and system Chromium | 10 passed, none skipped, including both new assertions. |
+| `npm run dev` with a dedicated database and ports 3116/5176 | Passed after stopping the other Vite instance. Both health and readiness returned 200 through Vite. |
+
+A second scratch install exhausted disk space, interrupting two browser tests
+and production startup. Discarded that partial install, started the existing
+Compose containers in dependency order and reran the checks above. The
+separate clean snapshot launch was not verified in this run. Playwright
+downloads for Firefox and WebKit returned HTTP 403. Neither engine ran.
+GitHub Actions remains unverified. Require green CI and maintainer review
+before merging this replacement. Do not mark the milestone complete.
+
 ## Baseline at 0a42c98
 
 Read against PRD §§5–8, architecture §§5–13, roadmap S0–S5 and ADRs
