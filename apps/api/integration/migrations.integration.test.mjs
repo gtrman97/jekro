@@ -130,10 +130,18 @@ test("upgrades an earlier SQL schema, preserves rows, and skips applied migratio
     const legacy = await pool.query(`
       INSERT INTO agent_keys(project_id, agent_id, key_hash)
       SELECT project_id, id, repeat('a',64) FROM agents RETURNING agent_id, key_hash`);
-    for (const file of files.slice(13)) {
+    for (const file of files.slice(13, 16)) {
       await copyFile(new URL(file, sourceMigrations), join(migrations, file));
     }
     migrate();
+    await pool.query("UPDATE tickets SET assigned_agent_id=$1 WHERE id=$2", [legacy.rows[0].agent_id, ticket.id]);
+    for (const file of files.slice(16)) {
+      await copyFile(new URL(file, sourceMigrations), join(migrations, file));
+    }
+    migrate();
+    assert.deepEqual((await pool.query(
+      "SELECT assigned_agent_id, deleted_at, deleted_by, deleted_assignee FROM tickets WHERE id=$1", [ticket.id],
+    )).rows, [{ assigned_agent_id: legacy.rows[0].agent_id, deleted_at: null, deleted_by: null, deleted_assignee: null }]);
     const { rows: [key] } = await pool.query("SELECT id, agent_id, key_hash, prefix FROM agent_keys");
     assert.ok(key.id);
     assert.deepEqual(key, { ...legacy.rows[0], id: key.id, prefix: null });

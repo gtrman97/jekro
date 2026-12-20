@@ -38,7 +38,9 @@ export const CreateTicketSchema = TicketFieldsSchema.partial({
   description: true, acceptanceCriteria: true, priority: true, status: true,
 }).extend({ assignee: AssigneeSchema.optional() });
 export type CreateTicket = z.infer<typeof CreateTicketSchema>;
+export const DeleteTicketSchema = UpdateTicketStatusSchema.pick({ expectedVersion: true });
 export const EditTicketSchema = TicketFieldsSchema.extend({
+  assignee: AssigneeSchema.nullable().optional(),
   expectedVersion: UpdateTicketStatusSchema.shape.expectedVersion,
 });
 export type EditTicket = z.infer<typeof EditTicketSchema>;
@@ -210,7 +212,12 @@ export const PendingReviewsSchema = z.object({
   nextCursor: ResourceIdSchema.nullable(),
 });
 
+export const TicketDeletionSchema = z.object({
+  actorId: ResourceIdSchema, createdAt: z.iso.datetime(), version: z.number().int().positive(),
+  assignee: AssigneeSchema.nullable(),
+});
 export const RecentTicketHistorySchema = z.object({
+  deletion: TicketDeletionSchema.optional(),
   events: z.array(z.object({
     id: HistoryCursorSchema,
     eventType: z.string(),
@@ -277,6 +284,7 @@ export const CreateProjectSchema = z.strictObject({ name: ticketText(100).min(1)
 export const ProjectSchema = z.object({ id: ResourceIdSchema, name: z.string() });
 export const ProjectsSchema = z.array(ProjectSchema);
 export const RoleChangeSchema = z.strictObject({ role: z.enum(["admin", "manager", "developer", "submitter"]) });
+export const MemberListSchema = z.array(z.object({ userId: ResourceIdSchema, username: z.string().nullable() }));
 export const MemberSchema = RoleChangeSchema.extend({ userId: ResourceIdSchema });
 
 export const AgentIdentitySchema = z.object({ id: ResourceIdSchema, allowedActions: z.array(z.string()) });

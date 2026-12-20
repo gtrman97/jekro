@@ -1,7 +1,8 @@
 import type { CreateTicket, EditTicket, TicketDetail, UpdateTicketStatus } from "@jekro/shared";
 import { InternalActionSchema } from "@jekro/shared";
 import type { Pool, PoolClient } from "pg";
-import { canUpdateTickets, lockDemoSession, projectRole } from "./auth.ts";
+import { withTransaction } from "@jekro/ledger";
+import { canApprove, canUpdateTickets, lockDemoSession, projectRole } from "./auth.ts";
 import type { Principal } from "./auth.ts";
 import { ApiError } from "./middleware/errors.ts";
 
@@ -62,21 +63,27 @@ export async function writeTicket(
       const { ticketId, update } = command;
       // Coordinate with approval and Class A execution, including for no-op edits.
       const { rows: [current] } = await client.query<TicketDetail>(
-        `SELECT ${ticketColumns} FROM tickets WHERE project_id = $1 AND id = $2 FOR UPDATE`,
+        `SELECT ${ticketColumns} FROM tickets WHERE project_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE`,
         [projectId, ticketId],
       );
       if (!current) throw new ApiError(404, "Ticket not found");
       if (current.version !== update.expectedVersion) {
         throw new ApiError(409, "This ticket changed. Review its latest version before trying again.");
       }
+      const assignment = "assignee" in update ? update.assignee : undefined;
+      if (assignment !== undefined && principal.demoProjectId) throw new ApiError(403, "Project access denied");
+      if (assignment) await checkAssignee(client, projectId, assignment);
+      const assignee = assignment === undefined ? current.assignee : assignment;
       const { title, description, acceptanceCriteria, priority } = "title" in update ? update : current;
       const { rows: [changed] } = await client.query<TicketDetail>(
         `UPDATE tickets SET title = $3, description = $4, acceptance_criteria = $5,
-             priority = $6, status = $7, version = version + 1
+             priority = $6, status = $7, assigned_user_id = $8, assigned_agent_id = $9, version = version + 1
          WHERE project_id = $1 AND id = $2
-           AND (title, description, acceptance_criteria, priority, status) IS DISTINCT FROM ($3, $4, $5, $6, $7)
+           AND (title, description, acceptance_criteria, priority, status, assigned_user_id, assigned_agent_id)
+               IS DISTINCT FROM ($3, $4, $5, $6, $7, $8, $9)
          RETURNING ${ticketColumns}`,
-        [projectId, ticketId, title, description, acceptanceCriteria, priority, update.status],
+        [projectId, ticketId, title, description, acceptanceCriteria, priority, update.status,
+          assignee?.kind === "user" ? assignee.id : null, assignee?.kind === "agent" ? assignee.id : null],
       );
       ticket = changed ?? current;
     }
@@ -92,4 +99,34 @@ export async function writeTicket(
   } finally {
     client.release(discardClient);
   }
+}
+
+export async function deleteTicket(
+  pool: Pool, projectId: string, principal: Extract<Principal, { kind: "person" }>,
+  ticketId: string, expectedVersion: number,
+) {
+  await withTransaction(pool, async (client) => {
+    if (principal.demoProjectId) await lockDemoSession(client, principal, projectId);
+    if (!canApprove(await projectRole(client, projectId, principal.id, true))) {
+      throw new ApiError(403, "Project access denied");
+    }
+    const { rows: [current] } = await client.query<{ version: number }>(
+      "SELECT version FROM tickets WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE",
+      [projectId, ticketId],
+    );
+    if (!current) throw new ApiError(404, "Ticket not found");
+    if (current.version !== expectedVersion) throw new ApiError(409, "Ticket changed. Review the latest version.");
+
+    // Child creation locks this same parent. Read a fresh snapshot after acquiring the lock.
+    const children = await client.query(
+      "SELECT FROM tickets WHERE project_id=$1 AND parent_id=$2 AND deleted_at IS NULL LIMIT 1",
+      [projectId, ticketId],
+    );
+    if (children.rowCount) throw new ApiError(409, "Delete child tickets first, including completed children.");
+    await client.query(
+      `UPDATE tickets SET deleted_at=statement_timestamp(), deleted_by=$3, version=version+1,
+          deleted_assignee=${assigneeExpression}, assigned_user_id=NULL, assigned_agent_id=NULL
+       WHERE project_id=$1 AND id=$2`, [projectId, ticketId, principal.id],
+    );
+  });
 }

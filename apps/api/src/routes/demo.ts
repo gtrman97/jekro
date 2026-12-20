@@ -57,6 +57,7 @@ export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
         `SELECT p.id AS project_id FROM demo_workspaces d JOIN projects p ON p.id = d.project_id
          WHERE least(d.expires_at, d.revoked_at) <= statement_timestamp() - make_interval(mins => $1)
            AND d.created_at <= statement_timestamp() - interval '1 minute'
+           AND NOT EXISTS (SELECT FROM tickets WHERE project_id = p.id AND deleted_at IS NOT NULL)
            AND NOT EXISTS (SELECT FROM actions WHERE project_id = p.id)
            AND NOT EXISTS (SELECT FROM agent_keys WHERE project_id = p.id)
          ORDER BY least(d.expires_at, d.revoked_at), p.id
@@ -69,6 +70,7 @@ export function demoRoutes({ pool, jwtSecret }: WorkflowConfig) {
       const candidates = retired.map(({ project_id }) => project_id);
       const retiredIds = candidates.length ? (await client.query<{ id: string }>(
         `SELECT id FROM projects p WHERE id = ANY($1::uuid[])
+           AND NOT EXISTS (SELECT FROM tickets WHERE project_id = p.id AND deleted_at IS NOT NULL)
            AND NOT EXISTS (SELECT FROM actions WHERE project_id = p.id)
            AND NOT EXISTS (SELECT FROM agent_keys WHERE project_id = p.id)`,
         [candidates],

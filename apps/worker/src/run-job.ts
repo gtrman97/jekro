@@ -105,7 +105,7 @@ export function createWorkerLedger(pool: Pool): DefaultLedgerService {
     { async authorizeApproval() { throw new Error("The worker cannot approve actions"); } },
     async (client, projectId, targetId) => {
       const { rows: [ticket] } = await client.query<{ version: number }>(
-        "SELECT version FROM tickets WHERE project_id = $1 AND id = $2 FOR UPDATE",
+        "SELECT version FROM tickets WHERE project_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
         [projectId, targetId],
       );
       return ticket?.version;

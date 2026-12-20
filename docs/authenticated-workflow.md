@@ -174,6 +174,38 @@ This invalidates strict proposals at approval or execution. Pending append-only
 comments retain their existing semantics. As with board moves, human edits use
 ticket versions. The agent history records ledger events only.
 
+### Assignment and soft deletion
+
+Signed-in Admins, Managers and Developers can set `assignee` on creation or
+PUT, using the object from `assign_ticket`. Omit it to keep the assignment
+on edit or send `null` to clear it. The editor uses the first 100 members
+and project overview agents. The API accepts any eligible project assignee.
+A change to any combination of fields increments the version once. A no-op
+preserves it. Submitters and demo users cannot assign.
+
+Admins and Managers use **Delete ticket** on the detail page or send
+`DELETE /projects/:projectId/tickets/:ticketId` with JSON
+`{"expectedVersion":3}`. A 204 removes the ticket from active views.
+Further attempts and ordinary reads return 404. A stale version or any
+non-deleted child returns 409, including a Done child that could be reopened.
+Handle each child explicitly first. A deletion and a child creation lock the
+same parent. Whichever commits first prevents the other operation.
+
+The retained row is immutable. Deletion releases the live assignment so it
+cannot block membership removal. Human history reads by ID include a separate
+`deletion` record with actor ID, UTC time, final version and prior assignee.
+Agent event IDs and cursors stay intact. Action details, comments and execution
+records remain available under their original authorization rules. Demo cleanup
+retains projects with deletion evidence, which counts against the retention cap.
+
+Pending proposals leave review lists and cannot be approved. Their original
+expiry still applies. A reviewer with the action ID may explicitly reject
+them. Matching idempotent retries return the original proposal. Workers lock
+the target even for comments and children. If deletion won, an otherwise
+valid queued action fails with `target_missing` and the job completes in the
+same transaction. If execution won, its evidence and any version change stand.
+Never roll back to a worker that skips these checks after enabling deletion.
+
 ### Rollout and future task input
 
 Run `node apps/api/scripts/migrate.mjs` against the intended DATABASE_URL

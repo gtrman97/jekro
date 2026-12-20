@@ -57,7 +57,7 @@ export function registerCodingRoutes(project: Router, pool: Pool) {
       const { rows: [ticket] } = await client.query(
         `SELECT project_id AS "projectId", id AS "ticketId", version AS "baseVersion",
           title, description, acceptance_criteria AS "acceptanceCriteria"
-         FROM tickets WHERE project_id=$1 AND id=$2 FOR SHARE`, [projectId, ticketId],
+         FROM tickets WHERE project_id=$1 AND id=$2 AND deleted_at IS NULL FOR SHARE`, [projectId, ticketId],
       );
       if (!ticket) throw new ApiError(404, "Ticket not found");
       const task = CodingTaskSchema.parse(ticket);

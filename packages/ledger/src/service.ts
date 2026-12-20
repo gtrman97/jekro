@@ -245,12 +245,12 @@ export class DefaultLedgerService implements LedgerService {
     if (action.staleness_rule === null || this.actions.get(action.actionType)?.staleness !== action.staleness_rule) {
       throw new LedgerConflict("staleness_rule_changed", "Action staleness rule is unknown or has changed; propose again");
     }
-    if (decision === "approved" && action.staleness_rule === "strict") {
+    if (decision === "approved") {
       const version = await this.lockTargetVersion(client, action.projectId, action.targetId);
       // The ticket lock may have taken long enough for the proposal to expire.
       if (await expireProposal(client, action.projectId, action.id)) return null;
       if (version === undefined) throw new LedgerNotFound("Approval target not found");
-      if (version !== action.base_version) {
+      if (action.staleness_rule === "strict" && version !== action.base_version) {
         throw new LedgerConflict("stale_proposal", "Action is stale: target version has changed");
       }
     }
@@ -345,10 +345,10 @@ export class DefaultLedgerService implements LedgerService {
         } else if (approval.base_version !== String(action.base_version) || !await this.matchesOriginalProposal(client, action)) {
           cause = "proposal_changed";
         } else {
-          if (action.staleness_rule === "strict") {
-            const version = await this.lockTargetVersion(client, action.projectId, action.targetId);
-            if (version !== action.base_version) cause = "stale_proposal";
-          }
+          // Non-strict actions tolerate edits, but still require a live target through commit.
+          const version = await this.lockTargetVersion(client, action.projectId, action.targetId);
+          if (version === undefined) cause = "target_missing";
+          else if (action.staleness_rule === "strict" && version !== action.base_version) cause = "stale_proposal";
           if (!cause) {
             const permitted = await this.authorizeExecutionScope(client, {
               projectId: action.projectId,

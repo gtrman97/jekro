@@ -1,9 +1,9 @@
-import { AccountSessionSchema, ProjectSchema, ProjectsSchema } from "@jekro/shared";
+import { MemberListSchema, AccountSessionSchema, ProjectSchema, ProjectsSchema } from "@jekro/shared";
 import type { AccountSession, InternalAction } from "@jekro/shared";
 import {
   PendingReviewsSchema, CodingExecutionSchema, CodingHistorySchema, TicketDetailSchema, DemoSessionSchema, ProjectOverviewSchema, RecentTicketHistorySchema, TicketAgentWorkflowSchema, TicketSummarySchema,
 } from "@jekro/shared";
-import type { CreateTicket, DemoSession, EditTicket, UpdateTicketStatus } from "@jekro/shared";
+import type { CreateTicket, DemoSession, EditTicket, TicketDetail, UpdateTicketStatus } from "@jekro/shared";
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) {
@@ -24,7 +24,7 @@ async function json(path: string, options?: RequestInit): Promise<unknown> {
       ? "The workspace could not be reached. Try again."
       : reason, code);
   }
-  return response.json();
+  return response.status === 204 ? undefined : response.json();
 }
 
 export const accountsAvailable = () => available("/auth");
@@ -141,4 +141,17 @@ export async function readCoding(session: DemoSession, ticketId: string, signal:
 export async function dispatchCoding(session: DemoSession, ticketId: string, expectedVersion: number, requestId: string) {
   return CodingExecutionSchema.parse(await postWorkflow(session,
     `tickets/${encodeURIComponent(ticketId)}/coding-executions`, { expectedVersion, requestId }));
+}
+
+export async function readMembers(session: DemoSession, signal: AbortSignal) {
+  return MemberListSchema.parse(await json(`/projects/${session.projectId}/members`, {
+    signal, headers: { Authorization: `Bearer ${session.token}` },
+  }));
+}
+
+export async function deleteTicket(session: DemoSession, ticket: Pick<TicketDetail, "id" | "version">) {
+  await json(`/projects/${session.projectId}/tickets/${encodeURIComponent(ticket.id)}`, {
+    method: "DELETE", headers: { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ expectedVersion: ticket.version }),
+  });
 }
