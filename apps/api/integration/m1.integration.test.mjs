@@ -4,6 +4,7 @@ import { once } from "node:events";
 import test from "node:test";
 import { SignJWT } from "jose";
 import { Pool } from "pg";
+import { responseModel } from "../../../packages/shared/scripts/openapi.mjs";
 import { createApp } from "../src/server.ts";
 import { createWorkerLedger, runJob } from "../../worker/src/run-job.ts";
 
@@ -37,7 +38,9 @@ async function setup(t) {
     assert.equal(response.status, status, `${method} ${path} returned ${response.status}, expected ${status}`);
     if (status === 429) assert.ok(Number(response.headers.get("retry-after")) > 0);
     if (status === 201) assert.equal(response.headers.get("cache-control"), "no-store");
-    return response.status === 204 ? undefined : response.json();
+    const data = response.status === 204 ? undefined : await response.json();
+    assert.ok(responseModel(method, path, status).safeParse(data).success, `Response contract: ${method} ${path} ${status}`);
+    return data;
   }
 
   async function fixture() {
