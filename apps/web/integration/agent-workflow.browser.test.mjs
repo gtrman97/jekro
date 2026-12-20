@@ -135,6 +135,7 @@ test("scripted proposals, human review, worker execution and stale proposals", a
   await preview.getByText("Executed", { exact: true }).waitFor();
   assert.deepEqual(await detail.allTextContents(), ["In Progress", "Normal", "2"]);
   await history.getByText("Worker changed the ticket status", { exact: true }).waitFor();
+  assert.equal(await history.getByText("Status set to In Progress.", { exact: true }).count(), 1);
   await history.getByText("Worker started execution", { exact: true }).waitFor();
   assert.equal(await history.getByText("Worker changed the ticket status", { exact: true }).count(), 1);
   await screenshot("04-executed-with-history-light");
@@ -418,5 +419,6 @@ test("Scenario A from sign-in through policy execution and a human close", async
   await page.getByText("Worker closed the ticket", { exact: true }).waitFor();
   assert.deepEqual(await page.locator(".ticket-detail dd").allTextContents(), ["Done", "High", "3"]);
   assert.equal(await page.getByText("Policy approved the change and queued execution", { exact: true }).count(), 2);
+  assert.equal(await page.locator(".workflow-history li").filter({ hasText: "m1-low-risk v1" }).count(), 2);
   assert.equal(await page.locator(".workflow-history li").count(), 12);
 });

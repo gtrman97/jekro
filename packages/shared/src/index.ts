@@ -222,7 +222,7 @@ export const RecentTicketHistorySchema = z.object({
     result: z.object({ status: TicketStatusSchema.optional(), priority: TicketPrioritySchema.optional(),
       body: z.string().optional(), reason: z.string().optional(), assignee: AssigneeSchema.optional(),
       childId: ResourceIdSchema.optional(), title: z.string().optional() }).nullable().optional(),
-    details: z.object({ cause: z.string().optional() }).nullable(),
+    details: z.object({ cause: z.string().optional(), policy_rule_version: z.string().optional() }).nullable(),
   })),
   hasMore: z.boolean(),
 });

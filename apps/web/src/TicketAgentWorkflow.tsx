@@ -189,6 +189,7 @@ export function TicketActionHistory({ history }: {
           <Typography sx={{ fontWeight: 600 }}>{historyLabel(event)}</Typography>
           <Typography variant="body2" color="text.secondary">
             {event.actorName ?? event.actorId ?? (event.actorType === "system" ? "System" : event.actorType ?? "Unknown actor")}
+            {event.actorType === "policy" && event.details?.policy_rule_version && ` v${event.details.policy_rule_version}`}
             {" · "}<DateTime value={event.createdAt} />
           </Typography>
           {event.result?.body && <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
@@ -197,6 +198,7 @@ export function TicketActionHistory({ history }: {
           {event.result?.reason && <Typography variant="body2">{event.result.reason}</Typography>}
           {event.result?.title && <Typography variant="body2">{event.result.title} · {event.result.childId}</Typography>}
           {event.result?.assignee && <Typography variant="body2">{event.result.assignee.kind} · {event.result.assignee.id}</Typography>}
+          {event.result?.status && <Typography variant="body2">Status set to {statusLabels[event.result.status]}.</Typography>}
           {event.result?.priority && <Typography variant="body2">Priority set to {event.result.priority}.</Typography>}
           {event.details?.cause === "stale_proposal" && <Typography variant="body2">
             The ticket changed before execution. The worker preserved the newer ticket version.
