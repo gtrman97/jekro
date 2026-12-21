@@ -3,7 +3,7 @@ WORKDIR /app
 COPY . .
 RUN --mount=type=secret,id=npm_ca,target=/run/secrets/npm_ca \
     if [ -f /run/secrets/npm_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/npm_ca; fi; \
-    npm ci && npm run build -w @jekro/shared && npm run build -w @jekro/ledger \
+    npm ci \
     && npm run build -w @jekro/web && node deploy/render-nginx.mjs \
     && mkdir /runtime \
     && cp -r --parents package*.json apps/*/package.json packages/*/package.json \

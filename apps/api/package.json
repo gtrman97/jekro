@@ -6,7 +6,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node src/index.ts",
-    "test": "npm run build -w @jekro/shared && npm run build -w @jekro/ledger && node --test test/*.test.mjs"
+    "test": "npm --prefix ../.. run build:packages && node --test test/*.test.mjs"
   },
   "keywords": [],
   "author": "",
