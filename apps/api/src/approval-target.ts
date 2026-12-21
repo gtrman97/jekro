@@ -8,7 +8,7 @@ export async function lockTicketVersionForApproval(
   const { rows: [ticket] } = await client.query<{ version: number }>(
     `SELECT version
      FROM tickets
-     WHERE project_id = $1 AND id = $2
+     WHERE project_id = $1 AND id = $2 AND deleted_at IS NULL
      FOR UPDATE`,
     [projectId, ticketId],
   );

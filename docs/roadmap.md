@@ -87,6 +87,13 @@ The sandbox and the real agent are the largest uncertainty, so M3 dates are the 
 | Scope creep from new ideas | New ideas go to a backlog, not into the current step. |
 | Undo and external effects are harder than expected | Classify effects explicitly. M1 handles internal effects only. |
 
+## Release candidate update
+
+The [M1 assessment](verification/m1-readiness.md) supersedes the progress
+notes below. The implementation now includes all six Class A actions, fixed
+policy decisions for new projects, rejection, scoped assignment, soft
+deletion and opt-in tracing. Release gates remain subject to maintainer review.
+
 ## ADR-0004 Implementation Progress — November 2026
 
 **Status:** Database and ledger infrastructure foundation implemented and locally tested.

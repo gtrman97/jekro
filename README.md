@@ -27,6 +27,23 @@ flowchart LR
 workspace with persisted tickets, agent grants, and approval counts.
 See [simulated coding executions](docs/coding-executions.md) to dispatch a snapshot and inspect a proposed diff.
 
+## API reference and operations
+
+Run `npm run openapi` from the root after installing dependencies. Open
+`packages/shared/dist/openapi.json` in an OpenAPI 3.1 viewer. This local
+artifact uses the shared Zod schemas and a route table in
+`packages/shared/scripts/openapi.mjs`. Keep that table in sync with Express.
+The M1 integration suite checks its models against live responses. Runtime
+authorization, refinements and transactional checks still apply.
+
+See [human ticket operations](docs/authenticated-workflow.md#human-ticket-writes)
+and [local telemetry](docs/production.md#local-telemetry). For an independent
+restart check, create an empty loopback database named `jekro_acceptance`,
+set `DATABASE_URL` to it, and run `npm run typecheck`,
+`node apps/api/scripts/migrate.mjs` and `node scripts/accept-m1.mjs`.
+It launches its own API on port 3118 (override with `PORT`) and worker,
+uses disposable credentials and retains test records for inspection.
+
 ## API development
 
 Build the workspace dependencies with `npm run typecheck`, then start

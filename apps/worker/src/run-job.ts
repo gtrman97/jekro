@@ -105,7 +105,7 @@ export function createWorkerLedger(pool: Pool): DefaultLedgerService {
     { async authorizeApproval() { throw new Error("The worker cannot approve actions"); } },
     async (client, projectId, targetId) => {
       const { rows: [ticket] } = await client.query<{ version: number }>(
-        "SELECT version FROM tickets WHERE project_id = $1 AND id = $2 FOR UPDATE",
+        "SELECT version FROM tickets WHERE project_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE",
         [projectId, targetId],
       );
       return ticket?.version;
@@ -134,7 +134,7 @@ export async function runJob(pool: Pool, ledger: DefaultLedgerService, workerId 
   const context = { worker_id: workerId, project_id: job.project_id, action_id: job.action_id,
     job_id: job.id, attempt: job.attempts, recovered_lease: job.recovered };
   const started = performance.now();
-  console.log(JSON.stringify({ event: "job_claimed", ...context }));
+  console.log(JSON.stringify({ event: "job_claimed", queue_age_ms: Math.round(job.queue_age_ms), ...context }));
   try {
     const action = await ledger.executeAction(job.project_id, job.id, job.lease_token);
     console.log(JSON.stringify({ event: "job_finished", ...context,

@@ -421,4 +421,23 @@ test("Scenario A from sign-in through policy execution and a human close", async
   assert.equal(await page.getByText("Policy approved the change and queued execution", { exact: true }).count(), 2);
   assert.equal(await page.locator(".workflow-history li").filter({ hasText: "m1-low-risk v1" }).count(), 2);
   assert.equal(await page.locator(".workflow-history li").count(), 12);
+
+  await button("Create ticket").click();
+  await dialog.getByLabel("Title").fill("Verify reassignment");
+  await dialog.getByLabel("Assignee").selectOption({ label: username });
+  await dialog.getByRole("button", { name: "Create ticket" }).click();
+  await page.getByText(/Assigned to user/).waitFor();
+  await button("Edit ticket").click();
+  await dialog.getByLabel("Assignee").selectOption({ label: "Triage Agent (agent)" });
+  await button("Save changes").click();
+  await page.getByText(/Assigned to agent/).waitFor();
+  assert.deepEqual(await page.locator(".ticket-detail dd").allTextContents(), ["Open", "Normal", "2"]);
+  await button("Delete ticket").click();
+  await button("Cancel").click();
+  await button("Delete ticket").click();
+  await button("Confirm deletion").click();
+  await page.getByRole("heading", { name: "Tickets", exact: true }).waitFor();
+  await page.reload();
+  await page.getByRole("link", { name: /Login button unresponsive/ }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "Verify reassignment" }).count(), 0);
 });

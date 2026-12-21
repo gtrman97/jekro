@@ -19,7 +19,8 @@
     "test:integration": "npm run build -w @jekro/shared && npm run build -w @jekro/ledger && node --test --test-concurrency=1 apps/api/integration/*.test.mjs packages/ledger/integration/*.test.mjs apps/worker/integration/*.test.mjs",
     "dev": "node scripts/dev.mjs",
     "test:dev": "node --test scripts/dev.test.mjs",
-    "test:codex": "tsc -p scripts/codex && eslint scripts/codex/*.ts && node --test scripts/codex/spike.test.mjs"
+    "test:codex": "tsc -p scripts/codex && eslint scripts/codex/*.ts && node --test scripts/codex/spike.test.mjs",
+    "openapi": "npm run build -w @jekro/shared && node packages/shared/scripts/openapi.mjs"
   },
   "keywords": [],
   "author": "",

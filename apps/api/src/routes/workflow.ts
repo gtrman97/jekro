@@ -9,14 +9,14 @@ import { DefaultLedgerService, LedgerConflict } from "@jekro/ledger";
 import type { JsonValue } from "@jekro/ledger";
 import {
   ApproveActionSchema, HistoryCursorSchema, InternalActionSchema, ProposeInternalActionSchema, ResourceIdSchema,
-  CreateTicketSchema, EditTicketSchema, TicketSummarySchema, RunDemoAgentSchema, UpdateTicketStatusSchema, internalActions, internalPayloads,
+  CreateTicketSchema, DeleteTicketSchema, EditTicketSchema, TicketSummarySchema, RunDemoAgentSchema, UpdateTicketStatusSchema, internalActions, internalPayloads,
 } from "@jekro/shared";
 import type { InternalProposal, ProjectOverview } from "@jekro/shared";
 import type { Pool, PoolClient } from "pg";
 import { lockTicketVersionForApproval } from "../approval-target.ts";
 import { authenticate, canApprove, canUpdateTickets, lockDemoSession, projectRole, recheckProposalAgent } from "../auth.ts";
 import { findDemoAgent } from "../demo-agent.ts";
-import { assigneeExpression, checkAssignee, ticketColumns, ticketDetail, writeTicket } from "../ticket-write.ts";
+import { assigneeExpression, checkAssignee, deleteTicket, ticketColumns, ticketDetail, writeTicket } from "../ticket-write.ts";
 import type { Principal } from "../auth.ts";
 import { ApiError } from "../middleware/errors.ts";
 import { credentialPattern, jsonBody } from "../middleware/json.ts";
@@ -157,13 +157,13 @@ export function workflowRoutes(config: WorkflowConfig) {
     // One statement gives the dashboard a consistent snapshot of counts and rows.
     const { rows: [workspace] } = await pool.query<Omit<ProjectOverview, "mayApprove" | "mayUpdateTickets">>(
       `WITH visible_tickets AS (
-         SELECT id, title, status, priority, version FROM tickets WHERE project_id = $1
+         SELECT id, title, status, priority, version FROM tickets WHERE deleted_at IS NULL AND project_id = $1
          ORDER BY created_at DESC, id LIMIT 100
        )
        SELECT p.id, p.name,
          (SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.title, t.id), '[]') FROM visible_tickets t) AS tickets,
          (SELECT coalesce(jsonb_object_agg(status, total), '{}') FROM (
-           SELECT status, count(*)::int AS total FROM tickets WHERE project_id = p.id GROUP BY status
+           SELECT status, count(*)::int AS total FROM tickets WHERE deleted_at IS NULL AND project_id = p.id GROUP BY status
          ) s) AS "ticketCounts",
          (SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY a.name, a.id), '[]') FROM (
            SELECT id, name, allowed_action_types AS "allowedActions" FROM agents
@@ -171,7 +171,7 @@ export function workflowRoutes(config: WorkflowConfig) {
          ) a) AS agents,
          (SELECT count(*)::int FROM actions a
            JOIN tickets t ON (t.project_id, t.id) = (a.project_id, a.ticket_id)
-           WHERE a.project_id = p.id AND a.state = 'proposed'
+           WHERE t.deleted_at IS NULL AND a.project_id = p.id AND a.state = 'proposed'
              AND a.expires_at > statement_timestamp() AND (a.staleness_rule = 'none' OR a.base_version = t.version)) AS "pendingApprovals",
          (SELECT coalesce(jsonb_agg(t.id ORDER BY t.id), '[]') FROM visible_tickets t WHERE EXISTS (
            SELECT FROM actions WHERE project_id = p.id AND ticket_id = t.id
@@ -189,7 +189,7 @@ export function workflowRoutes(config: WorkflowConfig) {
   project.get("/tickets/:ticketId", async (request, response) => {
     const { projectId } = response.locals.workflow;
     const { rows: [ticket] } = await pool.query(
-      `SELECT ${ticketColumns} FROM tickets WHERE project_id = $1 AND id = $2`,
+      `SELECT ${ticketColumns} FROM tickets WHERE deleted_at IS NULL AND project_id = $1 AND id = $2`,
       [projectId, resourceId(request.params.ticketId)],
     );
     if (!ticket) throw new ApiError(404, "Ticket not found");
@@ -202,6 +202,15 @@ export function workflowRoutes(config: WorkflowConfig) {
     const input = CreateTicketSchema.safeParse(request.body);
     if (!input.success) throw new ApiError(400, "Invalid ticket data");
     response.status(201).json(await writeTicket(pool, projectId, principal, { create: input.data }));
+  });
+
+  project.delete("/tickets/:ticketId", ...jsonBody, async (request, response) => {
+    const { projectId, principal, mayApprove } = response.locals.workflow;
+    if (principal.kind !== "person" || !mayApprove) throw scopeDenied();
+    const input = DeleteTicketSchema.safeParse(request.body);
+    if (!input.success) throw new ApiError(400, "Invalid ticket version");
+    await deleteTicket(pool, projectId, principal, resourceId(request.params.ticketId), input.data.expectedVersion);
+    response.sendStatus(204);
   });
 
   project.put("/tickets/:ticketId", ...jsonBody, async (request, response) => {
@@ -238,7 +247,7 @@ export function workflowRoutes(config: WorkflowConfig) {
                 WHERE a.project_id = t.project_id AND a.ticket_id = t.id AND a.action_type = ANY($3::text[])
                 ORDER BY a.created_at DESC, a.id DESC LIMIT 10
               ) p) AS proposals
-       FROM tickets t WHERE t.project_id = $1 AND t.id = $2`,
+       FROM tickets t WHERE t.deleted_at IS NULL AND t.project_id = $1 AND t.id = $2`,
       [projectId, ticketId, supportedActions],
     );
     if (!workflow) throw new ApiError(404, "Ticket not found");
@@ -276,7 +285,7 @@ export function workflowRoutes(config: WorkflowConfig) {
       if (!canApprove(await projectRole(client, projectId, principal.id, true)) ||
           (await findDemoAgent(client, projectId, true, actionType))?.id !== agent.id) throw scopeDenied();
       const { rows: [ticket] } = await client.query<{ status: string; priority: string; version: number }>(
-        "SELECT status, priority, version FROM tickets WHERE project_id = $1 AND id = $2 FOR UPDATE",
+        "SELECT status, priority, version FROM tickets WHERE deleted_at IS NULL AND project_id = $1 AND id = $2 FOR UPDATE",
         [projectId, ticketId],
       );
       if (!ticket) throw new ApiError(404, "Ticket not found");
@@ -315,7 +324,7 @@ export function workflowRoutes(config: WorkflowConfig) {
               p.m1_auto_approve AS automatic, a.preview AS "originalPreview"
        FROM tickets t JOIN projects p ON p.id=t.project_id LEFT JOIN actions a ON a.project_id = t.project_id AND a.ticket_id = t.id
           AND a.proposed_by_agent_id = $3 AND a.idempotency_key = $4
-       WHERE t.project_id = $1 AND t.id = $2`,
+       WHERE t.project_id = $1 AND t.id = $2 AND (t.deleted_at IS NULL OR a.id IS NOT NULL)`,
       [projectId, ticketId, principal.id, key],
     );
     if (!ticket) throw new ApiError(404, "Ticket not found");
@@ -347,7 +356,7 @@ export function workflowRoutes(config: WorkflowConfig) {
        FROM actions a JOIN tickets t ON (t.project_id,t.id)=(a.project_id,a.ticket_id)
        JOIN agents agent ON (agent.project_id,agent.id)=(a.project_id,a.proposed_by_agent_id)
        LEFT JOIN jobs j ON j.action_id=a.id
-       WHERE a.project_id=$1 AND a.state='proposed' AND a.expires_at > statement_timestamp()
+       WHERE t.deleted_at IS NULL AND a.project_id=$1 AND a.state='proposed' AND a.expires_at > statement_timestamp()
          AND (a.staleness_rule='none' OR (a.staleness_rule='strict' AND a.base_version=t.version))
          AND a.action_type=ANY($2::text[]) AND ($3::uuid IS NULL OR a.id>$3)
        ORDER BY a.id LIMIT 51`, [projectId, supportedActions, after],
@@ -397,8 +406,12 @@ export function workflowRoutes(config: WorkflowConfig) {
     const after = HistoryCursorSchema.safeParse(request.query.after ?? "0");
     if (!after.success) throw new ApiError(400, "Invalid history cursor");
 
-    const ticket = await pool.query("SELECT id FROM tickets WHERE project_id = $1 AND id = $2", [projectId, ticketId]);
-    if (!ticket.rowCount) throw new ApiError(404, "Ticket not found");
+    // A human deletion is separate from the cursor over agent action events.
+    const { rows: [ticket] } = await pool.query(
+      `SELECT deleted_at AS "createdAt", deleted_by AS "actorId", version, deleted_assignee AS assignee
+       FROM tickets WHERE project_id = $1 AND id = $2`, [projectId, ticketId]);
+    if (!ticket) throw new ApiError(404, "Ticket not found");
+    const deletion = ticket.createdAt && principal.kind === "person" ? ticket : undefined;
     const { rows: events } = await pool.query<{ id: string }>(
       `SELECT e.id::text, e.action_id AS "actionId", e.event_type AS "eventType",
               e.from_state AS "fromState", e.to_state AS "toState",
@@ -418,10 +431,10 @@ export function workflowRoutes(config: WorkflowConfig) {
     );
     const page = events.slice(0, historyPageSize);
     if (recent) {
-      response.json({ events: page, hasMore: events.length > historyPageSize });
+      response.json({ deletion, events: page, hasMore: events.length > historyPageSize });
       return;
     }
-    response.json({ events: page, nextCursor: events.length > historyPageSize ? page.at(-1)?.id : null });
+    response.json({ deletion, events: page, nextCursor: events.length > historyPageSize ? page.at(-1)?.id : null });
   });
 
   return routes;

@@ -8,6 +8,7 @@ export interface ClaimedJob {
   project_id: string;
   attempts: number;
   recovered: boolean;
+  queue_age_ms: number;
   lease_token: string;
   lease_expires_at: Date;
 }
@@ -36,7 +37,8 @@ export async function claimNextJob(pool: Pool): Promise<ClaimedJob | null> {
         lease_expires_at = clock_timestamp() + INTERVAL '60 seconds'
     FROM next_job
     WHERE j.id = next_job.id
-    RETURNING j.id, j.action_id, next_job.project_id, j.attempts, next_job.recovered, j.lease_token, j.lease_expires_at
+    RETURNING j.id, j.action_id, next_job.project_id, j.attempts, next_job.recovered, j.lease_token, j.lease_expires_at,
+      extract(epoch FROM statement_timestamp() - j.created_at)::float8 * 1000 AS queue_age_ms
   `);
 
   return result.rows[0] ?? null;

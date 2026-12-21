@@ -4,6 +4,7 @@ import { once } from "node:events";
 import test from "node:test";
 import { SignJWT } from "jose";
 import { Pool } from "pg";
+import { responseModel } from "../../../packages/shared/scripts/openapi.mjs";
 import { createApp } from "../src/server.ts";
 import { createWorkerLedger, runJob } from "../../worker/src/run-job.ts";
 
@@ -37,7 +38,9 @@ async function setup(t) {
     assert.equal(response.status, status, `${method} ${path} returned ${response.status}, expected ${status}`);
     if (status === 429) assert.ok(Number(response.headers.get("retry-after")) > 0);
     if (status === 201) assert.equal(response.headers.get("cache-control"), "no-store");
-    return response.status === 204 ? undefined : response.json();
+    const data = response.status === 204 ? undefined : await response.json();
+    assert.ok(responseModel(method, path, status).safeParse(data).success, `Response contract: ${method} ${path} ${status}`);
+    return data;
   }
 
   async function fixture() {
@@ -397,6 +400,7 @@ test("project endpoint matrix denies missing, foreign human and foreign agent cr
     ["PATCH", target, { name: "Changed" }], ["DELETE", target],
     ["GET", target + "/keys"], ["POST", target + "/keys", {}], ["DELETE", target + "/keys/" + key.id],
     ["POST", "/tickets", { title: "Foreign" }], ["GET", ticket],
+    ["DELETE", ticket, { expectedVersion: 1 }],
     ["PUT", ticket, { title: "Change", priority: "normal", status: "done", expectedVersion: 1,
       description: "", acceptanceCriteria: "" }],
     ["PATCH", ticket + "/status", { status: "done", expectedVersion: 1 }],
@@ -453,4 +457,134 @@ test("request and worker logs correlate without credentials or payloads", async 
   const logs = lines.map((line) => JSON.parse(line)).filter((line) => line.action_id === action.id);
   assert.deepEqual(logs.map((line) => line.event), ["api_request", "job_claimed", "job_finished"]);
   assert.equal(logs[0].request_id, response.headers.get("x-request-id"));
+});
+
+test("human reassignment and deletion preserve evidence and fence pending and queued work", async (t) => {
+  const { request, fixture, pool, work, token } = await setup(t);
+  const { path, admin, manager } = await fixture();
+  const agent = await agentFor(request, path, admin);
+  const member = randomUUID();
+  await pool.query("INSERT INTO project_memberships VALUES ($1,$2,'developer')", [path.slice(10), member]);
+  const developer = await token(member);
+  const user = { kind: "user", id: member };
+  const { id } = await request(201, admin, "POST", path + "/tickets", { title: "Archive" });
+  const ticket = path + "/tickets/" + id;
+  const edit = (expectedVersion, assignee, status = 200) => request(status, developer, "PUT", ticket, {
+    title: "Archive", priority: "normal", status: "open", description: "", acceptanceCriteria: "", expectedVersion, assignee,
+  });
+  await edit(1, { kind: "user", id: randomUUID() }, 403);
+  assert.deepEqual((await edit(1, user)).assignee, user);
+  assert.equal((await edit(2, user)).version, 2);
+  assert.equal((await edit(2)).version, 2);
+  await edit(1, null, 409);
+  assert.equal((await edit(2, { kind: "agent", id: agent.id })).version, 3);
+  assert.equal((await edit(3, null)).assignee, undefined);
+  assert.equal((await edit(4, user)).version, 5);
+
+  const actions = path + "/actions";
+  const propose = (key, actionType = "add_comment", payload = { body: key }, status = 200) =>
+    request(status, agent.key, "POST", actions, { actionType, payload, ticketId: id, baseVersion: 5 }, key);
+  const approve = (action, status = 200) =>
+    request(status, manager, "POST", actions + "/" + action.id + "/approve", { payloadHash: action.payloadHash });
+  const completed = await propose("kept");
+  await approve(completed);
+  assert.equal(await work(), true);
+  const before = await request(200, admin, "GET", actions + "/" + completed.id);
+  const queued = [await propose("blocked"), await propose("child", "create_subticket", { title: "Child" }),
+    await propose("strict", "close_ticket", { reason: "Duplicate" })];
+  for (const action of queued) await approve(action);
+  const pending = await propose("pending");
+  assert.equal((await request(200, admin, "GET", path)).pendingApprovals, 1);
+  for (const actor of [developer, agent.key]) await request(403, actor, "DELETE", ticket, { expectedVersion: 5 });
+  await request(400, admin, "DELETE", ticket, {});
+  await request(409, manager, "DELETE", ticket, { expectedVersion: 4 });
+  await request(204, manager, "DELETE", ticket, { expectedVersion: 5 });
+  await request(404, admin, "DELETE", ticket, { expectedVersion: 5 });
+  await edit(6, null, 404);
+  await assert.rejects(pool.query("UPDATE tickets SET deleted_at=NULL WHERE id=$1", [id]), /immutable/);
+  await request(404, admin, "POST", ticket + "/coding-executions", { requestId: randomUUID(), expectedVersion: 6 });
+  for (const suffix of ["", "/agent-workflow"]) await request(404, admin, "GET", ticket + suffix);
+  const overview = await request(200, admin, "GET", path);
+  assert.deepEqual(overview.tickets, []);
+  assert.deepEqual(overview.ticketCounts, {});
+  assert.equal(overview.pendingApprovals, 0);
+  assert.deepEqual((await request(200, manager, "GET", actions + "?state=proposed")).proposals, []);
+  await approve(pending, 404);
+  await propose("late", "add_comment", { body: "Late" }, 404);
+  assert.equal((await propose("kept")).id, completed.id);
+  for (const action of queued) {
+    assert.equal(await work(), true);
+    assert.equal((await request(200, admin, "GET", actions + "/" + action.id)).status, "failed");
+  }
+  assert.equal(await work(), false);
+  const history = await request(200, manager, "GET", ticket + "/history");
+  assert.equal(history.deletion.version, 6);
+  assert.deepEqual(history.deletion.assignee, user);
+  assert.equal(history.deletion.actorId, (await request(200, admin, "GET", path + "/members")).find(m => m.role === "manager").userId);
+  assert.equal(history.events.filter(e => e.details.cause === "target_missing").length, 3);
+  assert.deepEqual(await request(200, admin, "GET", actions + "/" + completed.id), before);
+  assert.deepEqual((await pool.query("SELECT body FROM ticket_comments WHERE ticket_id=$1", [id])).rows, [{ body: "kept" }]);
+  assert.equal((await pool.query("SELECT FROM tickets WHERE parent_id=$1", [id])).rowCount, 0);
+  await request(204, admin, "DELETE", path + "/members/" + member);
+});
+
+test("active children block deletion and competing writes have just one winner", async (t) => {
+  const { request, fixture, pool, origin } = await setup(t);
+  const { path, admin } = await fixture();
+  const { id } = await request(201, admin, "POST", path + "/tickets", { title: "Parent" });
+  const { rows: [child] } = await pool.query(
+    "INSERT INTO tickets(project_id,parent_id,title) VALUES ($1,$2,'Child') RETURNING id", [path.slice(10), id]);
+  const ticket = path + "/tickets/" + id;
+  await request(409, admin, "DELETE", ticket, { expectedVersion: 1 });
+  assert.equal((await request(200, admin, "GET", path + "/tickets/" + child.id)).parentId, id);
+  await request(204, admin, "DELETE", path + "/tickets/" + child.id, { expectedVersion: 1 });
+  const write = (method, suffix, data) => fetch(origin + ticket + suffix, {
+    method, body: JSON.stringify({ expectedVersion: 1, ...data }),
+    headers: { Authorization: "Bearer " + admin, "Content-Type": "application/json" },
+  });
+  const [deletion, change] = await Promise.all([write("DELETE", ""), write("PATCH", "/status", { status: "done" })]);
+  assert.ok((deletion.status === 204 && change.status === 404) || (deletion.status === 409 && change.status === 200));
+  assert.equal((await pool.query("SELECT version FROM tickets WHERE id=$1", [id])).rows[0].version, 2);
+});
+
+test("OpenTelemetry spans follow committed proposal, review and execution without exposing payloads", async (t) => {
+  const { reportMetrics } = await import("../../worker/src/metrics.ts");
+  const previous = process.env.JEKRO_TELEMETRY;
+  t.after(() => {
+    if (previous === undefined) delete process.env.JEKRO_TELEMETRY;
+    else process.env.JEKRO_TELEMETRY = previous;
+  });
+  process.env.JEKRO_TELEMETRY = "true";
+  const lines = [];
+  t.mock.method(console, "log", line => lines.push(JSON.parse(line)));
+  const { request, fixture, pool, work } = await setup(t);
+  const { path, admin, manager } = await fixture();
+  const { key } = await agentFor(request, path, admin);
+  const title = randomUUID();
+  const { id } = await request(201, admin, "POST", path + "/tickets", { title });
+  const body = randomUUID();
+  const action = await request(200, key, "POST", path + "/actions", {
+    actionType: "add_comment", ticketId: id, baseVersion: 1, payload: { body },
+  }, body);
+  await request(200, manager, "POST", path + "/actions/" + action.id + "/approve", { payloadHash: action.payloadHash });
+  await reportMetrics(pool);
+  assert.equal(await work(), true);
+  await reportMetrics(pool);
+  const spans = lines.filter(line => line.event === "action_span");
+  assert.deepEqual(spans.map(s => s.name), ["action.propose", "action.approve", "action.execute"]);
+  assert.equal(new Set(spans.map(s => s.trace_id)).size, 1);
+  assert.equal(spans[1].parent_span_id, spans[0].span_id);
+  assert.equal(spans[2].parent_span_id, spans[1].span_id);
+  assert.ok(spans.every(s => s.action_id === action.id && !s.error && s.duration_ms >= 0));
+  const [queued, completed] = lines.filter(line => line.event === "ledger_metrics");
+  assert.equal(queued.queue_depth, 1);
+  assert.equal(completed.queue_depth, 0);
+  assert.equal(completed.actions_by_state.succeeded, 1);
+  assert.equal(completed.completed, 1);
+  assert.equal(completed.retries, 0);
+  assert.equal(completed.dead_letters, 0);
+  assert.ok(lines.find(line => line.event === "job_claimed").queue_age_ms >= 0);
+  for (const secret of [title, body, key, admin, manager, action.payloadHash]) {
+    assert.ok(!JSON.stringify(lines).includes(secret));
+  }
 });
