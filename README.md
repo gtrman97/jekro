@@ -46,7 +46,7 @@ uses disposable credentials and retains test records for inspection.
 
 ## API development
 
-Build the workspace dependencies with `npm run typecheck`, then start
+Build the workspace dependencies with `npm run build:packages`, then start
 the Express API with `npm start -w @jekro/api`. Set `DATABASE_URL` and
 `JEKRO_JWT_SECRET` as described in the
 [authenticated workflow guide](docs/authenticated-workflow.md). It listens on
@@ -65,8 +65,11 @@ to create and edit tickets. API errors use the JSON `{ "error": "…" }` envelop
 
 ## Database verification
 
-Use Node 24 and `npm ci`. The root `npm run typecheck` builds the shared and
-ledger packages before checking the apps that import them.
+Use Node 24 and run `npm ci` from the repository root. This builds shared and
+ledger, including their TypeScript declarations, so your editor can resolve
+imports before you start the app. Run `npm run build:packages` to refresh
+them after source changes or if you installed with `--ignore-scripts`.
+Production-only installs skip compilation and need prebuilt package output.
 
 Run `node apps/api/scripts/migrate.mjs` with `DATABASE_URL` pointing at the
 database to migrate. The runner applies
@@ -135,7 +138,7 @@ bypass the new checks.
 
 ## Class A execution
 
-After applying all migrations, run `npm run typecheck` to build the workspace
+After applying all migrations, run `npm run build:packages` to build the workspace
 dependencies and `npm start -w @jekro/worker` with `DATABASE_URL` set. The
 worker processes approved internal jobs. Strict actions are `set_status`,
 `set_priority`, `assign_ticket` and `close_ticket`. Only the last of these can

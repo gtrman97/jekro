@@ -110,9 +110,7 @@ try {
     env.DATABASE_URL = "postgresql://jekro:jekro_dev_password@127.0.0.1:5435/jekro";
   }
   const node = process.execPath;
-  const tsc = "node_modules/typescript/bin/tsc";
-  await step("shared", node, [tsc, "-p", "packages/shared/tsconfig.json"]);
-  await step("ledger", node, [tsc, "-p", "packages/ledger/tsconfig.json"]);
+  await step("packages", node, ["--run", "build:packages"]);
   await step("migrations", node, ["apps/api/scripts/migrate.mjs"]);
   void start("api", node, ["apps/api/src/index.ts"], true);
   await ready("API", `${env.JEKRO_API_TARGET}/readyz`);

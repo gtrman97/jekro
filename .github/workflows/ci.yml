@@ -47,8 +47,8 @@ jobs:
           npm audit --audit-level=high
           npm audit --omit=dev --audit-level=moderate
 
-      - name: Check TypeScript
-        run: npm run typecheck
+      - name: Check TypeScript against installed workspace declarations
+        run: npm run typecheck:apps
 
       - name: Run ESLint
         run: npm run lint
@@ -111,11 +111,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build shared packages and migrate
-        run: |
-          npm run build -w @jekro/shared
-          npm run build -w @jekro/ledger
-          node apps/api/scripts/migrate.mjs
+      - name: Migrate database
+        run: node apps/api/scripts/migrate.mjs
 
       - name: Install browser for checks
         run: npm exec -w @jekro/web -- playwright-core install --with-deps ${{ matrix.engine }}
@@ -147,7 +144,6 @@ jobs:
       - name: Install Chromium and test dependencies
         run: |
           npm ci
-          npm run build -w @jekro/shared
           npm exec -w @jekro/web -- playwright-core install --with-deps chromium
       - name: Build and exercise production services
         env:
